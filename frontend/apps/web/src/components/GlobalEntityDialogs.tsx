@@ -17,12 +17,14 @@ import { useAuth } from '../context/AuthContext'
 import { useLedgers } from '../context/LedgersContext'
 import { loadCreditCardStatement } from '../lib/creditStatementLoader'
 import {
+  dispatchOpenEditAccount,
   dispatchOpenEditCategory,
   dispatchOpenEditTx,
   onOpenDetailAccount,
   onOpenDetailCategory,
   onOpenDetailTag,
   onOpenDetailTx,
+  type AccountEditFocusField,
   type DetailScope,
 } from '../lib/txDialogEvents'
 import { AccountDetailDialog } from './dialogs/AccountDetailDialog'
@@ -333,6 +335,19 @@ export function GlobalEntityDialogs() {
     [],
   )
 
+  const handleSetupCreditDates = useCallback(
+    (target: WorkspaceAccount, focusField: AccountEditFocusField) => {
+      creditStatementSeq.current += 1
+      setAccount(null)
+      setCreditStatement(null)
+      setCreditStatementLoading(false)
+      setCreditStatementError(false)
+      dispatchOpenEditAccount(target, focusField)
+      navigate('/app/accounts')
+    },
+    [navigate],
+  )
+
   const handleJumpToTransactions = useCallback(
     (cat: WorkspaceCategory) => {
       const scopeAtJump = categoryScope
@@ -373,6 +388,9 @@ export function GlobalEntityDialogs() {
         onRetryCreditStatement={() => {
           if (account) void loadAccountCreditStatement(account)
         }}
+        onSetupCreditDates={(target, focusField) =>
+          handleSetupCreditDates(target as WorkspaceAccount, focusField)
+        }
         onPreviewAttachment={previewAttachment}
         resolveAttachmentPreviewUrl={ref => resolvePreview(ref.cloudFileId || '')}
         onClose={() => {

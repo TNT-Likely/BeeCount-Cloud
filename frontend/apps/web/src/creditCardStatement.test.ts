@@ -1,4 +1,9 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { LocaleProvider } from '@beecount/ui'
 import {
+  AccountsPanel,
+  accountDefaults,
   clampCreditCalendarDay,
   computeCreditCardStatementFromBalanceAndRecentRows,
   computeCreditCardStatementFromRows,
@@ -8,7 +13,9 @@ import {
   resolveLatestCreditBillingCycle,
   type CreditCardTxInput,
 } from '@beecount/web-features'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+
+import { dictionaries } from './i18n'
 
 function localIso(
   year: number,
@@ -556,6 +563,286 @@ describe('creditCardStatement golden suite (App PR #701 parity)', () => {
       expect(stmt.cashOutExpense).toBeCloseTo(400.0, 6)
       expect(stmt.hasCashOut).toBe(true)
       expect(stmt.statementDue).toBeCloseTo(400.0, 6)
+    })
+
+    it('多币种非 CNY（USD 信用卡）：严格按卡片原币种 amount 聚合，忽略 native_amount 且不做汇率折算', () => {
+      const USD_CARD = 'acc-chase-usd'
+      const USD_BANK = 'acc-bofa-usd'
+      // 模拟跨币种账本（本位币 CNY）下，每笔 USD 交易同时带 currency_code='USD' 与折算快照 native_amount（CNY）
+      const usdTxs: Array<
+        CreditCardTxInput & { currency_code?: string | null; native_amount?: number | null }
+      > = [
+        // 上期结转：$100.00（native_amount=725.00 CNY，绝不可混用）
+        {
+          tx_type: 'expense',
+          amount: 100.0,
+          currency_code: 'USD',
+          native_amount: 725.0,
+          account_id: USD_CARD,
+          from_account_id: null,
+          to_account_id: null,
+          happened_at: localIso(2026, 10, 25, 14, 0),
+        },
+        // 本期普通消费：$250.00
+        {
+          tx_type: 'expense',
+          amount: 250.0,
+          currency_code: 'USD',
+          native_amount: 1812.5,
+          account_id: USD_CARD,
+          from_account_id: null,
+          to_account_id: null,
+          happened_at: localIso(2026, 11, 14, 16, 0),
+        },
+        // 本期取现/转出：$50.00
+        {
+          tx_type: 'transfer',
+          amount: 50.0,
+          currency_code: 'USD',
+          native_amount: 362.5,
+          account_id: null,
+          from_account_id: USD_CARD,
+          to_account_id: USD_BANK,
+          happened_at: localIso(2026, 11, 22, 9, 0),
+        },
+        // 本期退款：$20.00
+        {
+          tx_type: 'income',
+          amount: 20.0,
+          currency_code: 'USD',
+          native_amount: 145.0,
+          account_id: USD_CARD,
+          from_account_id: null,
+          to_account_id: null,
+          happened_at: localIso(2026, 11, 26, 11, 0),
+        },
+        // 周期内还款：$80.00
+        {
+          tx_type: 'transfer',
+          amount: 80.0,
+          currency_code: 'USD',
+          native_amount: 580.0,
+          account_id: null,
+          from_account_id: USD_BANK,
+          to_account_id: USD_CARD,
+          happened_at: localIso(2026, 11, 29, 10, 0),
+        },
+        // 账单日当天消费（默认计入下期）：$40.00
+        {
+          tx_type: 'expense',
+          amount: 40.0,
+          currency_code: 'USD',
+          native_amount: 290.0,
+          account_id: USD_CARD,
+          from_account_id: null,
+          to_account_id: null,
+          happened_at: localIso(2026, 12, 5, 20, 0),
+        },
+      ]
+
+      const now = new Date(2026, 11, 6, 10, 0)
+      const { balance, txCount } = serverBalanceAndCount(0, USD_CARD, usdTxs)
+      expect(balance).toBeCloseTo(-340.0, 6)
+
+      const full = computeCreditCardStatementFromRows({
+        accountSyncId: USD_CARD,
+        initialBalance: 0,
+        billingDay: 5,
+        paymentDueDay: 23,
+        rule: 'next_cycle',
+        transactions: usdTxs,
+        now,
+      })!
+      // $100 carryover + ($250 + $50) cycleExpense - $20 refund - $80 repayment = $300.00 USD
+      expect(full.carryoverDebt).toBeCloseTo(100.0, 6)
+      expect(full.cycleExpense).toBeCloseTo(300.0, 6)
+      expect(full.cashOutExpense).toBeCloseTo(50.0, 6)
+      expect(full.refund).toBeCloseTo(20.0, 6)
+      expect(full.repayment).toBeCloseTo(80.0, 6)
+      expect(full.statementDue).toBeCloseTo(300.0, 6)
+      expect(full.unbilledExpense).toBeCloseTo(40.0, 6)
+
+      const recent = computeCreditCardStatementFromBalanceAndRecentRows({
+        accountSyncId: USD_CARD,
+        currentBalance: balance,
+        initialBalance: 0,
+        accountTxCount: txCount,
+        billingDay: 5,
+        paymentDueDay: 23,
+        rule: 'next_cycle',
+        transactionsSinceCycleStart: usdTxs.filter(
+          (tx) => new Date(tx.happened_at).getTime() >= full.cycle.start.getTime(),
+        ),
+        now,
+      })!
+      expect(recent.statementDue).toBeCloseTo(300.0, 6)
+      expect(recent.unbilledExpense).toBeCloseTo(40.0, 6)
+    })
+
+    it('UTC ISO 时间戳与本地午夜半开区间 [start, endExclusive) 毫秒级边界精确切分', () => {
+      const now = new Date(2026, 11, 6, 10, 0)
+      const cycle = resolveLatestCreditBillingCycle({
+        billingDay: 5,
+        paymentDueDay: 23,
+        rule: 'next_cycle',
+        now,
+      })
+      const todayEndMs = new Date(2026, 11, 7, 0, 0, 0, 0).getTime()
+
+      const boundaryTxs: CreditCardTxInput[] = [
+        // 严格早于 cycle.start 1ms → 归入上期结转
+        {
+          tx_type: 'expense',
+          amount: 11.0,
+          account_id: CARD,
+          from_account_id: null,
+          to_account_id: null,
+          happened_at: new Date(cycle.start.getTime() - 1).toISOString(),
+        },
+        // 恰好等于 cycle.start → 归入本期消费（左闭）
+        {
+          tx_type: 'expense',
+          amount: 22.0,
+          account_id: CARD,
+          from_account_id: null,
+          to_account_id: null,
+          happened_at: new Date(cycle.start.getTime()).toISOString(),
+        },
+        // 严格早于 cycle.endExclusive 1ms → 归入本期消费
+        {
+          tx_type: 'expense',
+          amount: 33.0,
+          account_id: CARD,
+          from_account_id: null,
+          to_account_id: null,
+          happened_at: new Date(cycle.endExclusive.getTime() - 1).toISOString(),
+        },
+        // 恰好等于 cycle.endExclusive → 归入未出账（右开）
+        {
+          tx_type: 'expense',
+          amount: 44.0,
+          account_id: CARD,
+          from_account_id: null,
+          to_account_id: null,
+          happened_at: new Date(cycle.endExclusive.getTime()).toISOString(),
+        },
+        // 恰好等于次日 00:00 → 归入未来，不污染未出账
+        {
+          tx_type: 'expense',
+          amount: 55.0,
+          account_id: CARD,
+          from_account_id: null,
+          to_account_id: null,
+          happened_at: new Date(todayEndMs).toISOString(),
+        },
+      ]
+
+      const stmt = computeCreditCardStatementFromRows({
+        accountSyncId: CARD,
+        initialBalance: 0,
+        billingDay: 5,
+        paymentDueDay: 23,
+        rule: 'next_cycle',
+        transactions: boundaryTxs,
+        now,
+      })!
+      expect(stmt.carryoverDebt).toBeCloseTo(11.0, 6)
+      expect(stmt.cycleExpense).toBeCloseTo(55.0, 6) // 22 + 33
+      expect(stmt.statementDue).toBeCloseTo(66.0, 6) // 11 + 55
+      expect(stmt.unbilledExpense).toBeCloseTo(44.0, 6) // 仅 44，不含未来 55
+    })
+  })
+
+  describe('未设账单日/还款日强提示 UI 渲染', () => {
+    const noop = () => undefined
+
+    it('未设账单日与仅缺还款日的信用卡卡片渲染显著警示与设置引导（三语）', () => {
+      const now = new Date(2026, 11, 6, 10, 0)
+      const stmtNoDue = computeCreditCardStatementFromRows({
+        accountSyncId: 'cc-no-due',
+        initialBalance: 0,
+        billingDay: 5,
+        paymentDueDay: null,
+        rule: 'next_cycle',
+        transactions: [
+          {
+            tx_type: 'expense',
+            amount: 320,
+            account_id: 'cc-no-due',
+            from_account_id: null,
+            to_account_id: null,
+            happened_at: localIso(2026, 11, 18),
+          },
+        ],
+        now,
+      })!
+
+      const rows = [
+        {
+          id: 'cc-no-bill',
+          name: '广发备用卡',
+          account_type: 'credit_card',
+          currency: 'CNY',
+          initial_balance: -800,
+          balance: -800,
+          credit_limit: 10000,
+          billing_day: null,
+          payment_due_day: null,
+          last_change_id: 1,
+        },
+        {
+          id: 'cc-no-due',
+          name: '浦发白金卡',
+          account_type: 'credit_card',
+          currency: 'CNY',
+          initial_balance: 0,
+          balance: -320,
+          credit_limit: 20000,
+          billing_day: 5,
+          payment_due_day: null,
+          last_change_id: 1,
+        },
+      ]
+
+      const renderForLocale = (locale: 'zh-CN' | 'zh-TW' | 'en') => {
+        vi.stubGlobal('window', { localStorage: { getItem: () => locale } })
+        try {
+          return renderToStaticMarkup(
+            createElement(
+              LocaleProvider,
+              { dictionaries },
+              createElement(AccountsPanel, {
+                form: accountDefaults(),
+                rows,
+                canManage: true,
+                hideCurrencyCards: true,
+                creditStatements: { 'cc-no-due': stmtNoDue },
+                onFormChange: noop,
+                onSave: async () => true,
+                onReset: noop,
+                onEdit: noop,
+              }),
+            ),
+          )
+        } finally {
+          vi.unstubAllGlobals()
+        }
+      }
+
+      const zhCNHtml = renderForLocale('zh-CN')
+      expect(zhCNHtml).toContain('未设账单日')
+      expect(zhCNHtml).toContain('去设置账单日')
+      expect(zhCNHtml).toContain('未设还款日')
+
+      const zhTWHtml = renderForLocale('zh-TW')
+      expect(zhTWHtml).toContain('未設帳單日')
+      expect(zhTWHtml).toContain('去設定帳單日')
+      expect(zhTWHtml).toContain('未設還款日')
+
+      const enHtml = renderForLocale('en')
+      expect(enHtml).toContain('No billing day')
+      expect(enHtml).toContain('Set billing day')
+      expect(enHtml).toContain('No due day')
     })
   })
 })

@@ -21,6 +21,7 @@ import {
   type CreditCardStatement
 } from '@beecount/web-features'
 import {
+  AlertTriangle,
   Banknote,
   Calendar as CalendarIcon,
   ChevronDown,
@@ -53,6 +54,7 @@ interface Props {
   creditStatementLoading?: boolean
   creditStatementError?: boolean
   onRetryCreditStatement?: () => void
+  onSetupCreditDates?: (account: AccountWithStats, focusField: 'billing_day' | 'payment_due_day') => void
   onClose: () => void
   onLoadMore: (accountName: string, offset: number) => void
   onPreviewAttachment?: (refs: AttachmentRef[], startIndex: number) => Promise<void>
@@ -76,6 +78,7 @@ export function AccountDetailDialog({
   creditStatementLoading = false,
   creditStatementError = false,
   onRetryCreditStatement,
+  onSetupCreditDates,
   onClose,
   onLoadMore,
   onPreviewAttachment,
@@ -110,6 +113,7 @@ export function AccountDetailDialog({
                 statementLoading={creditStatementLoading}
                 statementError={creditStatementError}
                 onRetry={onRetryCreditStatement}
+                onSetupCreditDates={onSetupCreditDates}
                 breakdownOpen={breakdownOpen}
                 onToggleBreakdown={() => setBreakdownOpen((prev) => !prev)}
                 t={t}
@@ -153,6 +157,7 @@ function CreditCardStatementHero({
   statementLoading,
   statementError,
   onRetry,
+  onSetupCreditDates,
   breakdownOpen,
   onToggleBreakdown,
   t,
@@ -162,6 +167,7 @@ function CreditCardStatementHero({
   statementLoading: boolean
   statementError: boolean
   onRetry?: () => void
+  onSetupCreditDates?: (account: AccountWithStats, focusField: 'billing_day' | 'payment_due_day') => void
   breakdownOpen: boolean
   onToggleBreakdown: () => void
   t: (key: string, params?: Record<string, string | number>) => string
@@ -176,6 +182,60 @@ function CreditCardStatementHero({
     bankName,
     cardLastFour ? `•••• ${cardLastFour}` : '',
   ].filter(Boolean)
+  const hasBillingDay =
+    typeof account.billing_day === 'number' &&
+    Number.isInteger(account.billing_day) &&
+    account.billing_day >= 1 &&
+    account.billing_day <= 31
+  const hasPaymentDueDay =
+    typeof account.payment_due_day === 'number' &&
+    Number.isInteger(account.payment_due_day) &&
+    account.payment_due_day >= 1 &&
+    account.payment_due_day <= 31
+
+  const renderMissingDateBanner = (kind: 'billing' | 'payment_due') => {
+    const isBilling = kind === 'billing'
+    const title = isBilling
+      ? !hasPaymentDueDay
+        ? t('accounts.credit.statement.missingBothDatesBannerTitle')
+        : t('accounts.credit.statement.missingBillingDayBannerTitle')
+      : t('accounts.credit.statement.missingPaymentDueDayBannerTitle')
+    const desc = isBilling
+      ? t('accounts.credit.statement.missingBillingDayBannerDesc')
+      : t('accounts.credit.statement.missingPaymentDueDayBannerDesc')
+    const actionLabel = isBilling
+      ? t('accounts.credit.statement.goSetBillingDay')
+      : t('accounts.credit.statement.goSetPaymentDueDay')
+    return (
+      <div
+        role="alert"
+        className="mt-3 flex flex-col gap-2.5 rounded-xl border border-amber-500/50 bg-amber-500/15 px-3.5 py-3 text-left sm:flex-row sm:items-center sm:justify-between"
+      >
+        <div className="flex items-start gap-2.5">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+              {title}
+            </div>
+            <div className="text-[11px] leading-relaxed text-amber-800/90 dark:text-amber-300/90">
+              {desc}
+            </div>
+          </div>
+        </div>
+        {onSetupCreditDates ? (
+          <button
+            type="button"
+            onClick={() =>
+              onSetupCreditDates(account, isBilling ? 'billing_day' : 'payment_due_day')
+            }
+            className="shrink-0 self-start rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-amber-950 shadow-sm transition-colors hover:bg-amber-400 sm:self-center"
+          >
+            {actionLabel}
+          </button>
+        ) : null}
+      </div>
+    )
+  }
 
   if (!statement) {
     return (
@@ -204,14 +264,15 @@ function CreditCardStatementHero({
               </button>
             ) : null}
           </div>
-        ) : !account.billing_day ? (
-          <div className="mt-1.5 text-xs text-muted-foreground">
-            {t('accounts.credit.statement.noBillingDayHint')}
-          </div>
+        ) : !hasBillingDay ? (
+          renderMissingDateBanner('billing')
         ) : (
-          <div className="mt-1.5 text-xs text-muted-foreground">
-            {t('accounts.credit.statement.noHistoryHint')}
-          </div>
+          <>
+            <div className="mt-1.5 text-xs text-muted-foreground">
+              {t('accounts.credit.statement.noHistoryHint')}
+            </div>
+            {!hasPaymentDueDay ? renderMissingDateBanner('payment_due') : null}
+          </>
         )}
       </div>
     )
@@ -281,6 +342,7 @@ function CreditCardStatementHero({
       </div>
 
       {/* 折叠开关：查看 / 收起本期明细 */}
+      {!hasPaymentDueDay ? renderMissingDateBanner('payment_due') : null}
       <div className="mt-3 flex justify-center">
         <button
           type="button"

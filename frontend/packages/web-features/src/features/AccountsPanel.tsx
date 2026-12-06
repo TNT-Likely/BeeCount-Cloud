@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { AlertTriangle } from 'lucide-react'
 
 import {
   Button,
@@ -619,6 +620,18 @@ function BankCardTile({
   const ccDisplay = ccAmounts.overpayment > 0 ? ccAmounts.overpayment : ccAmounts.debt
   const ccLabel = ccAmounts.overpayment > 0 ? 'accounts.credit.overpayment' : 'accounts.bankcard.currentOwed'
   const ccAvailable = ccAmounts.estimatedAvailable
+  const hasBillingDay =
+    isCreditCard &&
+    typeof row.billing_day === 'number' &&
+    Number.isInteger(row.billing_day) &&
+    row.billing_day >= 1 &&
+    row.billing_day <= 31
+  const hasPaymentDueDay =
+    isCreditCard &&
+    typeof row.payment_due_day === 'number' &&
+    Number.isInteger(row.payment_due_day) &&
+    row.payment_due_day >= 1 &&
+    row.payment_due_day <= 31
 
   return (
     <div
@@ -714,7 +727,29 @@ function BankCardTile({
           </div>
         ) : isCreditCard ? (
           <div className="mt-auto flex flex-col gap-1.5">
-            {creditStatement ? (
+            {!hasBillingDay ? (
+              <div
+                role="status"
+                className="flex items-center justify-between gap-1.5 rounded-md border border-amber-200/90 bg-amber-300/95 px-2 py-1 text-[10px] font-medium text-amber-950 shadow-sm"
+              >
+                <span className="flex min-w-0 items-center gap-1 truncate font-semibold">
+                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{t('accounts.credit.statement.cardMissingBillingDay')}</span>
+                </span>
+                {canManage ? (
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      onEdit()
+                    }}
+                    className="shrink-0 rounded bg-amber-950/90 px-1.5 py-0.5 text-[10px] font-semibold text-amber-50 transition-colors hover:bg-amber-950"
+                  >
+                    {t('accounts.credit.statement.goSetBillingDay')} ›
+                  </button>
+                ) : null}
+              </div>
+            ) : creditStatement ? (
               <div className="flex items-end justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex items-center gap-1 text-[9px] uppercase tracking-[0.12em] text-white/80">
@@ -751,6 +786,41 @@ function BankCardTile({
                           days: creditStatement.cycle.daysUntilDue
                         })}
                   </span>
+                ) : !hasPaymentDueDay ? (
+                  <button
+                    type="button"
+                    disabled={!canManage}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      onEdit()
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-200/90 bg-amber-300/95 px-1.5 py-0.5 text-[9px] font-semibold text-amber-950 shadow-sm transition-colors hover:bg-amber-200 disabled:opacity-60"
+                  >
+                    <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                    <span>{t('accounts.credit.statement.cardMissingPaymentDueDay')}</span>
+                  </button>
+                ) : null}
+              </div>
+            ) : !hasPaymentDueDay ? (
+              <div
+                role="status"
+                className="flex items-center justify-between gap-1.5 rounded-md border border-amber-200/90 bg-amber-300/95 px-2 py-1 text-[10px] font-medium text-amber-950 shadow-sm"
+              >
+                <span className="flex min-w-0 items-center gap-1 truncate font-semibold">
+                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{t('accounts.credit.statement.cardMissingPaymentDueDay')}</span>
+                </span>
+                {canManage ? (
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      onEdit()
+                    }}
+                    className="shrink-0 rounded bg-amber-950/90 px-1.5 py-0.5 text-[10px] font-semibold text-amber-50 transition-colors hover:bg-amber-950"
+                  >
+                    {t('accounts.credit.statement.goSetPaymentDueDay')} ›
+                  </button>
                 ) : null}
               </div>
             ) : null}
@@ -1124,6 +1194,8 @@ type AccountsPanelProps = {
   onRestore?: (row: ReadAccount) => void
   /** 信用卡本期账单派生摘要表(按 account.id 索引)。 */
   creditStatements?: Record<string, CreditCardStatement>
+  /** 外部命令式打开编辑弹窗（如详情弹窗点「去设置账单日 / 去设置还款日」）。 */
+  externalEditTrigger?: { seq: number; focusField?: 'billing_day' | 'payment_due_day' } | null
 }
 
 export function AccountsPanel({
@@ -1140,12 +1212,32 @@ export function AccountsPanel({
   onClickAccount,
   hideCurrencyCards = false,
   onRestore,
-  creditStatements
+  creditStatements,
+  externalEditTrigger = null
 }: AccountsPanelProps) {
   const t = useT()
   const [open, setOpen] = useState(false)
   // #450 同款:保存请求返回前的连点会重复创建 —— 单飞守卫 + 按钮禁用。
   const { saving, guard } = useSingleFlight()
+
+  useEffect(() => {
+    if (!externalEditTrigger || externalEditTrigger.seq <= 0) return
+    setOpen(true)
+    const targetField = externalEditTrigger.focusField
+    if (!targetField) return
+    const timer = window.setTimeout(() => {
+      const targetId =
+        targetField === 'payment_due_day'
+          ? 'account-payment-due-day-input'
+          : 'account-billing-day-input'
+      const el = document.getElementById(targetId)
+      if (el instanceof HTMLInputElement) {
+        el.focus()
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }
+    }, 80)
+    return () => window.clearTimeout(timer)
+  }, [externalEditTrigger])
 
   // 账户隐藏(issue #240):净资产 hero / 资产构成饼图按 D1 用全量 rows 计算
   // (隐藏不改「钱在哪」);只有「底部分组列表」拆成在用/已隐藏两部分展示。
@@ -1357,8 +1449,9 @@ export function AccountsPanel({
                     />
                   </div>
                   <div className="space-y-1">
-                    <Label>{t('accounts.field.billingDay')}</Label>
+                    <Label htmlFor="account-billing-day-input">{t('accounts.field.billingDay')}</Label>
                     <Input
+                      id="account-billing-day-input"
                       type="number"
                       inputMode="numeric"
                       min={1}
@@ -1369,8 +1462,9 @@ export function AccountsPanel({
                     />
                   </div>
                   <div className="space-y-1">
-                    <Label>{t('accounts.field.paymentDueDay')}</Label>
+                    <Label htmlFor="account-payment-due-day-input">{t('accounts.field.paymentDueDay')}</Label>
                     <Input
+                      id="account-payment-due-day-input"
                       type="number"
                       inputMode="numeric"
                       min={1}
