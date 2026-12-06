@@ -320,6 +320,12 @@ def upsert_account(
         except (TypeError, ValueError):
             return None
 
+    def _opt_billing_day_rule(raw: Any) -> str | None:
+        s = _as_str(raw)
+        if s in ("next_cycle", "current_cycle"):
+            return s
+        return None
+
     values = {
         "user_id": user_id,
         "sync_id": sync_id,
@@ -331,6 +337,7 @@ def upsert_account(
         "credit_limit": _opt_float(payload.get("creditLimit")),
         "billing_day": _opt_int(payload.get("billingDay")),
         "payment_due_day": _opt_int(payload.get("paymentDueDay")),
+        "billing_day_rule": _opt_billing_day_rule(payload.get("billingDayRule")),
         "bank_name": _as_str(payload.get("bankName")),
         "card_last_four": _as_str(payload.get("cardLastFour")),
         # 账户隐藏(issue #240)。merge_with_existing_user 已把缺键的 hidden

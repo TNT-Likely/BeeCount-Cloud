@@ -322,6 +322,7 @@ def list_accounts(user: User, *, account_type: str | None = None, ledger_id: str
                 "credit_limit": float(r.credit_limit) if r.credit_limit is not None else None,
                 "billing_day": r.billing_day,
                 "payment_due_day": r.payment_due_day,
+                "billing_day_rule": r.billing_day_rule,
             }
             for r in sorted(seen.values(), key=lambda r: (r.name or "").lower())
         ]

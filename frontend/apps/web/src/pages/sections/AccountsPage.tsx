@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 
 import {
@@ -47,14 +47,17 @@ import {
   computeTypeGroups,
   effectiveRateToBase,
   mergeGroupsToBase,
+  normalizeBillingDayRule,
   resolveCurrencyFields,
   splitByCurrency,
   type AccountForm,
+  type CreditCardStatement,
   type CurrencyBucket,
 } from '@beecount/web-features'
 
 import { NetWorthTrend } from '../../components/dashboard/NetWorthTrend'
 import { ASSET_VIEW_KEY, type AssetView } from '../../lib/assetViewPrefs'
+import { loadCreditCardStatementsBatch } from '../../lib/creditStatementLoader'
 import { routePath } from '../../state/router'
 import { dispatchOpenDetailAccount } from '../../lib/txDialogEvents'
 import { useAuth } from '../../context/AuthContext'
@@ -112,6 +115,11 @@ export function AccountsPage() {
   // 看 tx_count 决定是否提示用户(对齐 mobile account_edit_page._delete)。
   const [rows, setRows] = usePageCache<WorkspaceAccount[]>('accounts:rows', [])
   const [tags, setTags] = usePageCache<WorkspaceTag[]>('accounts:tags', [])
+  const [creditStatements, setCreditStatements] = usePageCache<Record<string, CreditCardStatement>>(
+    'accounts:creditStatements',
+    {},
+  )
+  const statementReqSeq = useRef(0)
   const [form, setForm] = useState<AccountForm>(accountDefaults())
   // 删除前的待确认账户。null = 无 pending。WorkspaceAccount 带 tx_count 字段,
   // confirm dialog 直接读它,不再发额外请求。
@@ -180,6 +188,16 @@ export function AccountsPage() {
       setRows(accountRows)
       setTags(tagRows)
       setNetWorthHistory(history)
+
+      // 信用卡本期账单在后台异步派生，不阻塞账户列表首屏渲染（SWR 缓存兜底）。
+      const seq = ++statementReqSeq.current
+      void loadCreditCardStatementsBatch(token, accountRows)
+        .then((nextStatements) => {
+          if (statementReqSeq.current === seq) {
+            setCreditStatements(nextStatements)
+          }
+        })
+        .catch(() => undefined)
 
       // 只有"主币种存在 + 账户涉及 ≥2 种币种"才需要折算卡。其余情况清空缓存,
       // 让卡不渲染。汇率请求任一失败置 null,不影响账户列表正常展示。
@@ -281,6 +299,7 @@ export function AccountsPage() {
         credit_limit: isCreditCard ? creditLimitNum : null,
         billing_day: isCreditCard ? billingDayNum : null,
         payment_due_day: isCreditCard ? paymentDueDayNum : null,
+        billing_day_rule: isCreditCard && billingDayNum !== null ? form.billing_day_rule : null,
         bank_name: isBankOrCredit ? form.bank_name.trim() || null : null,
         card_last_four: isBankOrCredit ? form.card_last_four.trim() || null : null,
         // 账户隐藏(issue #240):新建默认 false;编辑时带当前切换状态。
@@ -688,6 +707,7 @@ export function AccountsPage() {
         rows={rows}
         canManage
         hideCurrencyCards
+        creditStatements={creditStatements}
         onFormChange={setForm}
         onSave={onSave}
         onReset={() => setForm(accountDefaults())}
@@ -712,6 +732,7 @@ export function AccountsPage() {
             payment_due_day: row.payment_due_day !== null && row.payment_due_day !== undefined
               ? String(row.payment_due_day)
               : '',
+            billing_day_rule: normalizeBillingDayRule(row.billing_day_rule),
             bank_name: row.bank_name ?? '',
             card_last_four: row.card_last_four ?? '',
             hidden: row.hidden ?? false,

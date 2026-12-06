@@ -55,6 +55,7 @@ export function sharedAccountToReadAccount(a: SharedAccountItem): ReadAccount {
     credit_limit: a.credit_limit,
     billing_day: a.billing_day,
     payment_due_day: a.payment_due_day,
+    billing_day_rule: a.billing_day_rule ?? null,
     bank_name: a.bank_name,
     card_last_four: a.card_last_four,
   }

@@ -709,6 +709,10 @@ class UserAccountProjection(Base):
     credit_limit: Mapped[float | None] = mapped_column(Float, nullable=True)
     billing_day: Mapped[int | None] = mapped_column(Integer, nullable=True)
     payment_due_day: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 信用卡账单日当天消费归属偏好('next_cycle' | 'current_cycle' | None)。
+    # 与 App 端 CreditBillingDayRule 枚举值一致;未同步或未设置时为 NULL,
+    # Web 端按默认 'next_cycle'(计入下期)回退。
+    billing_day_rule: Mapped[str | None] = mapped_column(String(32), nullable=True)
     bank_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     card_last_four: Mapped[str | None] = mapped_column(String(8), nullable=True)
     source_change_id: Mapped[int] = mapped_column(BigInteger, default=0)

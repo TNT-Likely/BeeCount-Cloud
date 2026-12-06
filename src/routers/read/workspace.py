@@ -119,9 +119,9 @@ def list_workspace_transactions(
     # 日期范围 — happened_at 是 UTC 存储,前端传 ISO datetime 即可;
     # date_from 含,date_to 不含(独占,匹配 mobile "<endOfDay" 半开区间习惯)。
     if date_from is not None:
-        query = query.where(ReadTxProjection.happened_at >= date_from)
+        query = query.where(ReadTxProjection.happened_at >= _to_utc(date_from))
     if date_to is not None:
-        query = query.where(ReadTxProjection.happened_at < date_to)
+        query = query.where(ReadTxProjection.happened_at < _to_utc(date_to))
 
     total = int(db.scalar(
         select(func.count()).select_from(query.subquery())
@@ -673,6 +673,7 @@ def list_workspace_accounts(
                 credit_limit=acct.credit_limit,
                 billing_day=acct.billing_day,
                 payment_due_day=acct.payment_due_day,
+                billing_day_rule=acct.billing_day_rule,
                 bank_name=acct.bank_name,
                 card_last_four=acct.card_last_four,
                 hidden=acct.hidden,

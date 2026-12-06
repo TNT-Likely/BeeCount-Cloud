@@ -1,4 +1,4 @@
-import type { AttachmentRef } from '@beecount/api-client'
+import type { AttachmentRef, CreditBillingDayRule } from '@beecount/api-client'
 
 export type TxForm = {
   editingId: string | null
@@ -42,6 +42,8 @@ export type AccountForm = {
   billing_day: string
   /** 还款日(1-31),仅 credit_card。 */
   payment_due_day: string
+  /** 账单日当天消费归属('next_cycle' | 'current_cycle'),仅 credit_card。默认 'next_cycle'。 */
+  billing_day_rule: CreditBillingDayRule
   /** 开户行,bank_card / credit_card 元信息。 */
   bank_name: string
   /** 卡号后四位,bank_card / credit_card 元信息。 */
@@ -126,6 +128,7 @@ export const accountDefaults = (): AccountForm => ({
   credit_limit: '',
   billing_day: '',
   payment_due_day: '',
+  billing_day_rule: 'next_cycle',
   bank_name: '',
   card_last_four: '',
   hidden: false,

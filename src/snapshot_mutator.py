@@ -101,6 +101,7 @@ _ACCOUNT_OPTIONAL_FIELD_MAP: tuple[tuple[str, str, str], ...] = (
     ("credit_limit", "creditLimit", "float"),
     ("billing_day", "billingDay", "int"),
     ("payment_due_day", "paymentDueDay", "int"),
+    ("billing_day_rule", "billingDayRule", "billing_day_rule"),
     ("bank_name", "bankName", "str"),
     ("card_last_four", "cardLastFour", "str"),
     # 账户隐藏(issue #240):Web create/update 请求体带 hidden(bool)时才写;
@@ -128,6 +129,9 @@ def _apply_account_optional_fields(account: dict, payload: dict) -> None:
             # hidden 是投影里的 NOT NULL 布尔列,没有"清空"语义 —— 显式带
             # key 但 value 是 None 时按 False(未隐藏)处理,不留 null。
             account[snapshot_key] = bool(raw) if raw is not None else False
+        elif kind == "billing_day_rule":
+            s = _to_optional_str(raw)
+            account[snapshot_key] = s if s in ("next_cycle", "current_cycle") else None
         else:
             account[snapshot_key] = _to_optional_str(raw)
 

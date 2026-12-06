@@ -60,6 +60,7 @@ class SharedAccountItem(BaseModel):
     credit_limit: float | None
     billing_day: int | None
     payment_due_day: int | None
+    billing_day_rule: str | None = None
     bank_name: str | None
     card_last_four: str | None
 
@@ -142,6 +143,7 @@ def get_shared_resources(
                 credit_limit=a.credit_limit,
                 billing_day=a.billing_day,
                 payment_due_day=a.payment_due_day,
+                billing_day_rule=a.billing_day_rule,
                 bank_name=a.bank_name,
                 card_last_four=a.card_last_four,
             )

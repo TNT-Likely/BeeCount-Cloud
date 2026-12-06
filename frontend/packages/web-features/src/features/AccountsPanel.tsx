@@ -33,6 +33,10 @@ import {
   LIABILITY_TYPES,
   splitByCurrency
 } from '../lib/assetAggregation'
+import {
+  formatCreditCycleRange,
+  type CreditCardStatement
+} from '../lib/creditCardStatement'
 import { useSingleFlight } from '../lib/singleFlight'
 
 
@@ -58,6 +62,8 @@ type MobileStyleAssetsProps = {
   /** 账户隐藏(issue #240):底部「已隐藏」分区里,每张隐藏卡的快捷「恢复」
    *  按钮回调(不经编辑弹窗,直接 PATCH hidden=false)。不传则不渲染该按钮。 */
   onRestore?: (row: ReadAccount) => void
+  /** 信用卡本期账单派生摘要表(按 account.id 索引),供信用卡卡片展示本期应还与还款倒计时。 */
+  creditStatements?: Record<string, CreditCardStatement>
 }
 
 /**
@@ -77,7 +83,8 @@ function MobileStyleAssets({
   onClickAccount,
   onCreate,
   hideCurrencyCards = false,
-  onRestore
+  onRestore,
+  creditStatements
 }: MobileStyleAssetsProps) {
   const t = useT()
   // 多币种 → 每币种一张卡;单币种 → 维持原 hero + 饼图。底部列表小计是否带币种
@@ -209,6 +216,7 @@ function MobileStyleAssets({
                           : undefined
                       }
                       onClick={onClickAccount ? () => onClickAccount(row) : undefined}
+                      creditStatement={creditStatements?.[row.id] ?? null}
                     />
                   ))}
                 </div>
@@ -579,7 +587,8 @@ function BankCardTile({
   onEdit,
   onAdjustBalance,
   onDelete,
-  onClick
+  onClick,
+  creditStatement
 }: {
   row: ReadAccount & AccountStats
   color: string
@@ -589,6 +598,7 @@ function BankCardTile({
   onAdjustBalance?: () => void
   onDelete?: () => void
   onClick?: () => void
+  creditStatement?: CreditCardStatement | null
 }) {
   const t = useT()
   const currency = row.currency || 'CNY'
@@ -703,38 +713,92 @@ function BankCardTile({
             />
           </div>
         ) : isCreditCard ? (
-          ccLimit !== null ? (
-            <div className="mt-auto grid grid-cols-3 gap-1 rounded-md bg-black/15 px-2 py-1.5 backdrop-blur-[1px]">
-              <StatCell
-                label={t('accounts.field.creditLimit')}
-                value={ccLimit}
-                currency={currency}
-              />
-              <StatCell
-                label={t(ccLabel)}
-                value={ccDisplay}
-                currency={currency}
-              />
-              <StatCell
-                label={t('accounts.bankcard.creditAvailable')}
-                value={ccAvailable as number}
-                currency={currency}
-              />
-            </div>
-          ) : (
-            <div className="mt-auto">
-              <div className="text-[9px] uppercase tracking-[0.15em] text-white/75">
-                {t(ccLabel)}
+          <div className="mt-auto flex flex-col gap-1.5">
+            {creditStatement ? (
+              <div className="flex items-end justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1 text-[9px] uppercase tracking-[0.12em] text-white/80">
+                    <span>{t('accounts.credit.statement.dueTitle')}</span>
+                    <span className="text-white/60">
+                      {formatCreditCycleRange(creditStatement.cycle)}
+                    </span>
+                  </div>
+                  {creditStatement.isPaidOff ? (
+                    <span className="mt-0.5 inline-block rounded bg-emerald-400/25 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-50 ring-1 ring-emerald-200/40">
+                      {t('accounts.credit.statement.paidOff')}
+                    </span>
+                  ) : (
+                    <Amount
+                      value={creditStatement.statementDue}
+                      currency={currency}
+                      showCurrency
+                      bold
+                      className="mt-0.5 block text-[15px] leading-tight drop-shadow text-white"
+                    />
+                  )}
+                </div>
+                {creditStatement.cycle.daysUntilDue !== null ? (
+                  <span
+                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-semibold tabular-nums ${
+                      creditStatement.cycle.daysUntilDue <= 3 && !creditStatement.isPaidOff
+                        ? 'bg-rose-500/80 text-white ring-1 ring-white/40'
+                        : 'bg-white/20 text-white/95'
+                    }`}
+                  >
+                    {creditStatement.cycle.daysUntilDue === 0
+                      ? t('accounts.credit.statement.dueToday')
+                      : t('accounts.credit.statement.daysLeft', {
+                          days: creditStatement.cycle.daysUntilDue
+                        })}
+                  </span>
+                ) : null}
               </div>
-              <Amount
-                value={ccDisplay}
-                currency={currency}
-                showCurrency
-                bold
-                className="mt-0.5 block text-[18px] leading-tight drop-shadow text-white"
-              />
-            </div>
-          )
+            ) : null}
+            {ccLimit !== null ? (
+              <div className="grid grid-cols-3 gap-1 rounded-md bg-black/15 px-2 py-1.5 backdrop-blur-[1px]">
+                <StatCell
+                  label={t('accounts.field.creditLimit')}
+                  value={ccLimit}
+                  currency={currency}
+                />
+                <StatCell
+                  label={t(ccLabel)}
+                  value={ccDisplay}
+                  currency={currency}
+                />
+                <StatCell
+                  label={t('accounts.bankcard.creditAvailable')}
+                  value={ccAvailable as number}
+                  currency={currency}
+                />
+              </div>
+            ) : !creditStatement ? (
+              <div>
+                <div className="text-[9px] uppercase tracking-[0.15em] text-white/75">
+                  {t(ccLabel)}
+                </div>
+                <Amount
+                  value={ccDisplay}
+                  currency={currency}
+                  showCurrency
+                  bold
+                  className="mt-0.5 block text-[18px] leading-tight drop-shadow text-white"
+                />
+              </div>
+            ) : (
+              <div className="flex items-center justify-between rounded-md bg-black/15 px-2 py-1 text-[10px] text-white/85 backdrop-blur-[1px]">
+                <span className="text-white/70">{t(ccLabel)}</span>
+                <Amount
+                  value={ccDisplay}
+                  currency={currency}
+                  showCurrency={false}
+                  bold
+                  size="xs"
+                  className="text-white"
+                />
+              </div>
+            )}
+          </div>
         ) : hasStats ? (
           <div className="mt-auto grid grid-cols-3 gap-1 rounded-md bg-black/15 px-2 py-1.5 backdrop-blur-[1px]">
             <StatCell
@@ -1058,6 +1122,8 @@ type AccountsPanelProps = {
   /** 账户隐藏(issue #240):底部「已隐藏」分区每张卡的快捷「恢复」按钮回调。
    *  不传则该按钮不渲染(调用方尚未接线时零影响)。 */
   onRestore?: (row: ReadAccount) => void
+  /** 信用卡本期账单派生摘要表(按 account.id 索引)。 */
+  creditStatements?: Record<string, CreditCardStatement>
 }
 
 export function AccountsPanel({
@@ -1073,7 +1139,8 @@ export function AccountsPanel({
   onAdjustBalance,
   onClickAccount,
   hideCurrencyCards = false,
-  onRestore
+  onRestore,
+  creditStatements
 }: AccountsPanelProps) {
   const t = useT()
   const [open, setOpen] = useState(false)
@@ -1158,6 +1225,7 @@ export function AccountsPanel({
           onCreate={handleOpenCreate}
           hideCurrencyCards={hideCurrencyCards}
           onRestore={onRestore}
+          creditStatements={creditStatements}
         />
       )}
 
@@ -1194,6 +1262,7 @@ export function AccountsPanel({
                       next.credit_limit = ''
                       next.billing_day = ''
                       next.payment_due_day = ''
+                      next.billing_day_rule = 'next_cycle'
                     }
                     // 离开 bank_card / credit_card → 清空银行卡元信息
                     const wasBankOrCredit = form.account_type === 'bank_card' || form.account_type === 'credit_card'
@@ -1312,6 +1381,53 @@ export function AccountsPanel({
                     />
                   </div>
                 </div>
+                {/* 账单日当天消费归属(与 App PR #701 同步):未设账单日时禁用 */}
+                {(() => {
+                  const billingDayNum = form.billing_day.trim() ? Number(form.billing_day) : null
+                  const hasValidBillingDay =
+                    billingDayNum !== null &&
+                    Number.isInteger(billingDayNum) &&
+                    billingDayNum >= 1 &&
+                    billingDayNum <= 31
+                  return (
+                    <div className="space-y-1.5 border-t border-border/40 pt-2.5">
+                      <Label>{t('accounts.credit.billingDayRule.title')}</Label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(['next_cycle', 'current_cycle'] as const).map((option) => {
+                          const active = form.billing_day_rule === option
+                          return (
+                            <button
+                              key={option}
+                              type="button"
+                              disabled={!hasValidBillingDay}
+                              onClick={() => onFormChange({ ...form, billing_day_rule: option })}
+                              className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                                active
+                                  ? 'border-primary bg-primary/10 text-primary'
+                                  : 'border-border/60 bg-background/60 text-muted-foreground hover:text-foreground'
+                              }`}
+                            >
+                              {option === 'next_cycle'
+                                ? t('accounts.credit.billingDayRule.nextCycle')
+                                : t('accounts.credit.billingDayRule.currentCycle')}
+                            </button>
+                          )
+                        })}
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-muted-foreground">
+                        {!hasValidBillingDay
+                          ? t('accounts.credit.billingDayRule.needDay')
+                          : form.billing_day_rule === 'current_cycle'
+                            ? t('accounts.credit.billingDayRule.currentCycleDesc', {
+                                day: billingDayNum
+                              })
+                            : t('accounts.credit.billingDayRule.nextCycleDesc', {
+                                day: billingDayNum
+                              })}
+                      </p>
+                    </div>
+                  )
+                })()}
               </div>
             ) : null}
 
