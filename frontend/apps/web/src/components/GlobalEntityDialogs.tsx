@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 
 import {
@@ -9,18 +9,22 @@ import {
   type WorkspaceTag,
   type WorkspaceTransaction,
 } from '@beecount/api-client'
+import type { CreditCardStatement } from '@beecount/web-features'
 
 import { useAttachmentPreview } from '../context/AttachmentPreviewContext'
 import { useAttachmentCache } from '../context/AttachmentCacheContext'
 import { useAuth } from '../context/AuthContext'
 import { useLedgers } from '../context/LedgersContext'
+import { loadCreditCardStatement } from '../lib/creditStatementLoader'
 import {
+  dispatchOpenEditAccount,
   dispatchOpenEditCategory,
   dispatchOpenEditTx,
   onOpenDetailAccount,
   onOpenDetailCategory,
   onOpenDetailTag,
   onOpenDetailTx,
+  type AccountEditFocusField,
   type DetailScope,
 } from '../lib/txDialogEvents'
 import { AccountDetailDialog } from './dialogs/AccountDetailDialog'
@@ -64,6 +68,10 @@ export function GlobalEntityDialogs() {
   const [accountTotal, setAccountTotal] = useState(0)
   const [accountOffset, setAccountOffset] = useState(0)
   const [accountLoading, setAccountLoading] = useState(false)
+  const [creditStatement, setCreditStatement] = useState<CreditCardStatement | null>(null)
+  const [creditStatementLoading, setCreditStatementLoading] = useState(false)
+  const [creditStatementError, setCreditStatementError] = useState(false)
+  const creditStatementSeq = useRef(0)
 
   const [category, setCategory] = useState<WorkspaceCategory | null>(null)
   const [categoryScope, setCategoryScope] = useState<DetailScope>('current')
@@ -122,6 +130,35 @@ export function GlobalEntityDialogs() {
     [token, activeLedgerId],
   )
 
+  const loadAccountCreditStatement = useCallback(
+    async (acc: WorkspaceAccount) => {
+      const seq = ++creditStatementSeq.current
+      if ((acc.account_type || '') !== 'credit_card' || !acc.billing_day) {
+        setCreditStatement(null)
+        setCreditStatementLoading(false)
+        setCreditStatementError(false)
+        return
+      }
+      setCreditStatement(null)
+      setCreditStatementLoading(true)
+      setCreditStatementError(false)
+      try {
+        const stmt = await loadCreditCardStatement(token, acc)
+        if (creditStatementSeq.current !== seq) return
+        setCreditStatement(stmt)
+      } catch {
+        if (creditStatementSeq.current !== seq) return
+        setCreditStatement(null)
+        setCreditStatementError(true)
+      } finally {
+        if (creditStatementSeq.current === seq) {
+          setCreditStatementLoading(false)
+        }
+      }
+    },
+    [token],
+  )
+
   // 监听 account detail
   useEffect(() => {
     return onOpenDetailAccount((acc, defaultScope) => {
@@ -131,12 +168,13 @@ export function GlobalEntityDialogs() {
       setAccountTotal(0)
       setAccountOffset(0)
       void loadAccountTxs(acc.name, defaultScope, 0)
+      void loadAccountCreditStatement(acc)
       // 同时拉一份 tags 字典(如还没拉)
       if (tagsDict.length === 0) {
         void fetchWorkspaceTags(token, { limit: 500 }).then(setTagsDict).catch(() => undefined)
       }
     })
-  }, [loadAccountTxs, token, tagsDict.length])
+  }, [loadAccountTxs, loadAccountCreditStatement, token, tagsDict.length])
 
   const handleAccountScopeChange = useCallback(
     (next: DetailScope) => {
@@ -297,6 +335,19 @@ export function GlobalEntityDialogs() {
     [],
   )
 
+  const handleSetupCreditDates = useCallback(
+    (target: WorkspaceAccount, focusField: AccountEditFocusField) => {
+      creditStatementSeq.current += 1
+      setAccount(null)
+      setCreditStatement(null)
+      setCreditStatementLoading(false)
+      setCreditStatementError(false)
+      dispatchOpenEditAccount(target, focusField)
+      navigate('/app/accounts')
+    },
+    [navigate],
+  )
+
   const handleJumpToTransactions = useCallback(
     (cat: WorkspaceCategory) => {
       const scopeAtJump = categoryScope
@@ -331,9 +382,24 @@ export function GlobalEntityDialogs() {
         offset={accountOffset}
         loading={accountLoading}
         tags={tagsDict}
+        creditStatement={creditStatement}
+        creditStatementLoading={creditStatementLoading}
+        creditStatementError={creditStatementError}
+        onRetryCreditStatement={() => {
+          if (account) void loadAccountCreditStatement(account)
+        }}
+        onSetupCreditDates={(target, focusField) =>
+          handleSetupCreditDates(target as WorkspaceAccount, focusField)
+        }
         onPreviewAttachment={previewAttachment}
         resolveAttachmentPreviewUrl={ref => resolvePreview(ref.cloudFileId || '')}
-        onClose={() => setAccount(null)}
+        onClose={() => {
+          creditStatementSeq.current += 1
+          setAccount(null)
+          setCreditStatement(null)
+          setCreditStatementLoading(false)
+          setCreditStatementError(false)
+        }}
         onLoadMore={(name, off) => void loadAccountTxs(name, accountScope, off)}
       />
       <CategoryDetailDialog

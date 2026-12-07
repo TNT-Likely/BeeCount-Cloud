@@ -129,6 +129,7 @@ _USER_MERGE_SPECS: dict[str, _MergeSpec] = {
         ("creditLimit", "credit_limit"),
         ("billingDay", "billing_day"),
         ("paymentDueDay", "payment_due_day"),
+        ("billingDayRule", "billing_day_rule"),
         ("bankName", "bank_name"),
         ("cardLastFour", "card_last_four"),
         # 账户隐藏(issue #240):payload 键 hidden(camelCase 同名,跟 App

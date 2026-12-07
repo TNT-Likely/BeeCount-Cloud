@@ -391,6 +391,7 @@ def list_accounts(
             credit_limit=row.credit_limit,
             billing_day=row.billing_day,
             payment_due_day=row.payment_due_day,
+            billing_day_rule=row.billing_day_rule,
             bank_name=row.bank_name,
             card_last_four=row.card_last_four,
             hidden=row.hidden,

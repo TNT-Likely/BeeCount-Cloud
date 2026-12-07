@@ -155,6 +155,7 @@ def build(db: Session, ledger: Ledger) -> dict[str, Any]:
         UserAccountProjection.credit_limit,
         UserAccountProjection.billing_day,
         UserAccountProjection.payment_due_day,
+        UserAccountProjection.billing_day_rule,
         UserAccountProjection.bank_name,
         UserAccountProjection.card_last_four,
         UserAccountProjection.hidden,
@@ -169,6 +170,7 @@ def build(db: Session, ledger: Ledger) -> dict[str, Any]:
         credit_limit,
         billing_day,
         payment_due_day,
+        billing_day_rule,
         bank_name,
         card_last_four,
         hidden,
@@ -188,6 +190,8 @@ def build(db: Session, ledger: Ledger) -> dict[str, Any]:
             acc["billingDay"] = billing_day
         if payment_due_day is not None:
             acc["paymentDueDay"] = payment_due_day
+        if billing_day_rule is not None:
+            acc["billingDayRule"] = billing_day_rule
         if bank_name:
             acc["bankName"] = bank_name
         if card_last_four:
