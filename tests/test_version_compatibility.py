@@ -69,152 +69,134 @@ def test_parse_semver_and_comparison() -> None:
     assert version_mod.is_version_below("web-1.0.0", "4.0.0") is False
 
 
-# 构建期 manifest 的三字段(Dockerfile 烘焙 /app/version_manifest.json 的内容)
-_FULL_MANIFEST = {
-    "version": "1.11.0",
-    "min_app_version": "4.0.0",
-    "recommended_app_version": "4.1.0",
-}
-
-
-def test_compute_versions_prefers_manifest_over_pinned_old_env() -> None:
+def test_resolve_app_version_prefers_version_file_over_pinned_env() -> None:
     """issue #152 的 guoxianru 场景:厂商编排把 env 钉在旧版本,镜像内
-    manifest 是新的 → manifest 必须逐字段胜出,env 完全不参与上报。"""
-    result = version_mod.compute_versions(
-        environ={
-            "APP_VERSION": "1.7.0",
-            "MIN_APP_VERSION": "3.9.0",
-            "RECOMMENDED_APP_VERSION": "4.0.0",
-        },
-        manifest=dict(_FULL_MANIFEST),
+    /app/VERSION 是新的 → 文件胜出,env 完全不参与上报。含去前导 v。"""
+    assert (
+        version_mod.resolve_app_version(
+            environ={"APP_VERSION": "1.7.0"}, baked="1.11.0\n"
+        )
+        == "1.11.0"
     )
-    assert result == {
-        "version": "1.11.0",
-        "min_app_version": "4.0.0",
-        "recommended_app_version": "4.1.0",
-    }
-
-
-def test_compute_versions_without_manifest_falls_back_to_env() -> None:
-    """本地源码运行(无 manifest)→ 保持 env 优先级,行为与修前一致。"""
-    result = version_mod.compute_versions(
-        environ={
-            "APP_VERSION": "1.7.0",
-            "MIN_APP_VERSION": "3.9.0",
-            "RECOMMENDED_APP_VERSION": "4.0.0",
-        },
-        manifest={},
+    assert (
+        version_mod.resolve_app_version(
+            environ={"APP_VERSION": "1.7.0"}, baked="v1.11.0\n"
+        )
+        == "1.11.0"
     )
-    assert result == {
-        "version": "1.7.0",
-        "min_app_version": "3.9.0",
-        "recommended_app_version": "4.0.0",
-    }
-
-
-def test_compute_versions_invalid_manifest_field_falls_through_per_field() -> None:
-    """manifest 某字段非法("dev" / 带前缀夹带 / 空串)只穿透该字段,
-    其余字段仍走 manifest;穿透后的字段再按 env → default。"""
-    result = version_mod.compute_versions(
-        environ={"APP_VERSION": "1.7.0", "MIN_APP_VERSION": "3.9.0"},
-        manifest={
-            "version": "dev",
-            "min_app_version": "web-1.11.0",
-            "recommended_app_version": "",
-        },
+    assert (
+        version_mod.resolve_app_version(
+            environ={"APP_VERSION": "1.7.0"}, baked="  1.11.0  \n"
+        )
+        == "1.11.0"
     )
-    assert result == {
-        "version": "1.7.0",
-        "min_app_version": "3.9.0",
-        "recommended_app_version": "4.1.0",
-    }
 
 
-def test_compute_versions_partial_manifest_merges_per_field() -> None:
-    """manifest 只含部分字段 → 缺的字段逐项穿透,已有的字段仍胜出。"""
-    result = version_mod.compute_versions(
-        environ={"APP_VERSION": "1.7.0"},
-        manifest={"version": "1.11.0"},
+def test_resolve_app_version_without_file_falls_back_to_env() -> None:
+    """本地源码运行(无 /app/VERSION,baked 空串等价无文件)→ 保持 env
+    优先级,行为与修前一致。"""
+    assert (
+        version_mod.resolve_app_version(
+            environ={"APP_VERSION": "1.7.0"}, baked=""
+        )
+        == "1.7.0"
     )
-    assert result == {
-        "version": "1.11.0",
-        "min_app_version": "4.0.0",
-        "recommended_app_version": "4.1.0",
-    }
 
 
-def test_compute_versions_no_manifest_no_env_uses_defaults() -> None:
-    result = version_mod.compute_versions(environ={}, manifest={})
-    assert result == {
-        "version": "1.0.0",
-        "min_app_version": "4.0.0",
-        "recommended_app_version": "4.1.0",
-    }
-
-
-def test_compute_versions_tolerates_whitespace_in_manifest_fields() -> None:
-    result = version_mod.compute_versions(
-        environ={},
-        manifest={"version": " 1.11.0 ", "min_app_version": "4.0.0\n"},
+def test_resolve_app_version_invalid_file_falls_through_to_env() -> None:
+    """文件内容非法(dev / 带前缀夹带)视同缺失,该项穿透到 env。"""
+    assert (
+        version_mod.resolve_app_version(
+            environ={"APP_VERSION": "1.7.0"}, baked="dev\n"
+        )
+        == "1.7.0"
     )
-    assert result["version"] == "1.11.0"
-    assert result["min_app_version"] == "4.0.0"
+    assert (
+        version_mod.resolve_app_version(
+            environ={"APP_VERSION": "1.7.0"}, baked="web-1.11.0\n"
+        )
+        == "1.7.0"
+    )
 
 
-def test_load_version_manifest_rejects_malformed_files(tmp_path, monkeypatch) -> None:
-    """缺失 / JSON 非法 / 顶层不是 object / 非 str 值 → None 或剔除该键。"""
+def test_resolve_app_version_no_file_no_env_uses_fallback() -> None:
+    assert version_mod.resolve_app_version(environ={}, baked="") == "1.0.0"
+
+
+def test_load_baked_version_rejects_missing_or_malformed_file(
+    tmp_path, monkeypatch
+) -> None:
+    """缺失 / 非法格式 → None;合法内容(含 v 前缀、大小写)→ 规整版本号。"""
 
     def _point_at(name: str) -> None:
-        monkeypatch.setattr(version_mod, "VERSION_MANIFEST_PATH", str(tmp_path / name))
+        monkeypatch.setattr(version_mod, "VERSION_FILE_PATH", str(tmp_path / name))
 
-    _point_at("missing.json")
-    assert version_mod._load_version_manifest() is None
+    _point_at("missing")
+    assert version_mod._load_baked_version() is None
 
-    _point_at("broken.json")
-    (tmp_path / "broken.json").write_text("{not json", encoding="utf-8")
-    assert version_mod._load_version_manifest() is None
+    _point_at("dev.txt")
+    (tmp_path / "dev.txt").write_text("dev\n", encoding="utf-8")
+    assert version_mod._load_baked_version() is None
 
-    _point_at("array.json")
-    (tmp_path / "array.json").write_text('["1.11.0"]', encoding="utf-8")
-    assert version_mod._load_version_manifest() is None
+    _point_at("major_only.txt")
+    (tmp_path / "major_only.txt").write_text("1.11\n", encoding="utf-8")
+    assert version_mod._load_baked_version() is None
 
-    _point_at("nonstr.json")
-    (tmp_path / "nonstr.json").write_text('{"version": 111}', encoding="utf-8")
-    assert version_mod._load_version_manifest() == {}
+    _point_at("prefixed.txt")
+    (tmp_path / "prefixed.txt").write_text("web-1.11.0\n", encoding="utf-8")
+    assert version_mod._load_baked_version() is None
 
-    _point_at("valid.json")
-    (tmp_path / "valid.json").write_text(
-        '{"version": "1.11.0", "min_app_version": "4.0.0"}', encoding="utf-8"
-    )
-    assert version_mod._load_version_manifest() == {
-        "version": "1.11.0",
-        "min_app_version": "4.0.0",
-    }
+    _point_at("valid.txt")
+    (tmp_path / "valid.txt").write_text("1.11.0\n", encoding="utf-8")
+    assert version_mod._load_baked_version() == "1.11.0"
+
+    _point_at("vtag.txt")
+    (tmp_path / "vtag.txt").write_text("v1.11.0\n", encoding="utf-8")
+    assert version_mod._load_baked_version() == "1.11.0"
+
+    _point_at("vtag_upper.txt")
+    (tmp_path / "vtag_upper.txt").write_text("V1.11.0\n", encoding="utf-8")
+    assert version_mod._load_baked_version() == "1.11.0"
 
 
-def test_public_version_reports_manifest_over_pinned_old_env(monkeypatch) -> None:
+def test_min_recommended_are_hardcoded_and_ignore_pinned_env(monkeypatch) -> None:
+    """MIN/REC 是产品决策常量,任何 env 钉值(钉高 / 钉低)都必须被忽略:
+    恒为 4.0.0 / 4.1.0,且端点上报不受影响。"""
+    client, _ = _make_client()
+    try:
+        for min_pinned, rec_pinned in (("9.9.9", "1.0.0"), ("1.0.0", "9.9.9")):
+            monkeypatch.setenv("MIN_APP_VERSION", min_pinned)
+            monkeypatch.setenv("RECOMMENDED_APP_VERSION", rec_pinned)
+            version_mod._reassign_versions()  # 模拟带钉值 env 的进程启动
+            assert version_mod.MIN_APP_VERSION == "4.0.0"
+            assert version_mod.RECOMMENDED_APP_VERSION == "4.1.0"
+
+            body = client.get("/api/v1/version").json()
+            assert body["min_app_version"] == "4.0.0"
+            assert body["recommended_app_version"] == "4.1.0"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_public_version_reports_baked_file_over_pinned_old_env(monkeypatch) -> None:
     """端点级回归:issue #152 guoxianru 场景。
 
-    同一容器:env APP_VERSION=1.7.0 钉旧(厂商编排),镜像内 manifest 已是
-    1.11.0 → /api/v1/version 必须报 1.11.0(修前行为:报 1.7.0,App 被旧
-    版本拦同步)。前半段同时固定"env 钉旧 + 无 manifest → 报 1.7.0"的
-    旧链路语义,后半段模拟镜像内 manifest 恒存在后的新行为。
+    同一容器:env APP_VERSION=1.7.0 钉旧(厂商编排),镜像内 /app/VERSION
+    已是 1.11.0 → /api/v1/version 必须报 1.11.0(修前行为:报 1.7.0,App
+    被旧版本拦同步)。前半段同时固定"env 钉旧 + 无版本文件 → 报 1.7.0"的
+    旧链路语义,后半段模拟镜像内 /app/VERSION 恒存在后的新行为。
     """
     client, _ = _make_client()
     try:
-        # 修前链路:env 钉旧、无 manifest → 上报旧版本
+        # 修前链路:env 钉旧、无版本文件 → 上报旧版本
         monkeypatch.setenv("APP_VERSION", "1.7.0")
-        monkeypatch.setenv("MIN_APP_VERSION", "4.0.0")
-        monkeypatch.setenv("RECOMMENDED_APP_VERSION", "4.1.0")
         version_mod._reassign_versions()
         before = client.get("/api/v1/version")
         assert before.status_code == 200
         assert before.json()["version"] == "1.7.0"
 
-        # 修后:镜像内 manifest 恒存在(env 依旧钉着 1.7.0)→ manifest 胜出
-        monkeypatch.setattr(
-            version_mod, "_load_version_manifest", lambda: dict(_FULL_MANIFEST)
-        )
+        # 修后:镜像内 /app/VERSION 恒存在(env 依旧钉着 1.7.0)→ 文件胜出
+        monkeypatch.setattr(version_mod, "_load_baked_version", lambda: "1.11.0")
         version_mod._reassign_versions()
         try:
             after = client.get("/api/v1/version")

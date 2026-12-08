@@ -43,10 +43,6 @@ RUN ls /website/data 2>/dev/null || echo 'no docs index found (Website CI 未跑
 FROM python:3.12-slim
 
 ARG VERSION=dev
-# App 兼容版本门槛,与 src/version.py 的 _DEFAULT_* 保持一致(CI 不传这两个
-# build-arg,用这里的默认值;日后调整门槛时需同步改 version.py)。
-ARG MIN_APP_VERSION=4.0.0
-ARG RECOMMENDED_APP_VERSION=4.1.0
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
@@ -101,18 +97,6 @@ ENV APP_ENV=production \
 
 # 记下版本号便于排查
 RUN echo "${VERSION}" > /app/VERSION
-
-# 构建期版本 manifest:/api/v1/version 上报以本文件为准(上面的 ENV
-# APP_VERSION 只是镜像元数据兼容,不再参与上报)。部分厂商(NAS 应用市场
-# 等)编排模板会把 APP_VERSION env 钉在旧版本,升级镜像后 env 不更新——
-# manifest 烘焙在镜像层里,运行期 env 改不到它,"新容器报旧版本被 App
-# 拦同步"一类问题(issue #152)不再发生。字段非法时 src/version.py 会
-# 逐项穿透回 env / 默认值,因此 VERSION=dev 的本地构建行为不变。
-# 版本统一去掉可能的前缀 v(与 version_no_v 口径一致)。
-RUN VERSION_NO_V=$(printf '%s' "${VERSION}" | sed 's/^v//') && \
-    printf '{\n  "version": "%s",\n  "min_app_version": "%s",\n  "recommended_app_version": "%s"\n}\n' \
-      "$VERSION_NO_V" "${MIN_APP_VERSION}" "${RECOMMENDED_APP_VERSION}" \
-      > /app/version_manifest.json
 
 # 默认时区(docker run 可通过 -e TZ=... 覆盖)。
 # APScheduler 通过 tzlocal 自动从 TZ env 读取,镜像里 tzdata 已装,
