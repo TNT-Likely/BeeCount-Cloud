@@ -11,13 +11,13 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
-from typing import Any
+from typing import Annotated, Any
 
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.server import StreamableHTTPASGIApp
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..database import SessionLocal
 from ..models import MCPCallLog, User
@@ -224,8 +224,10 @@ async def list_transactions(
     cursor: str | None = None,
     tx_type: str | None = None,
     category_id: str | None = None,
+    category_ids: Annotated[list[str] | None, Field(max_length=100)] = None,
     include_children: bool = True,
     direct_only: bool = False,
+    include_excluded: bool = True,
     account_id: str | None = None,
     tag_id: str | None = None,
     time_zone: str | None = None,
@@ -237,8 +239,10 @@ async def list_transactions(
         date_from, date_to: ISO dates (YYYY-MM-DD) or full ISO datetimes.
         category: Exact category name match. Expands L2 subcategories by default when targeting an L1 parent.
         category_id: Exact category sync_id match. Expands L2 subcategories by default when targeting an L1 parent.
+        category_ids: Match any of these category sync_ids. A nonempty list takes precedence over category_id.
         include_children: Include L2 subcategories when filtering by an L1 parent category (default true).
         direct_only: Match only transactions directly on the specified category without subcategories (default false).
+        include_excluded: Include transactions excluded from statistics (default true for general transaction searches).
         account: Exact account name match (matches account/from_account/to_account).
         min_amount, max_amount: Filter by absolute amount.
         q: Substring match against note.
@@ -248,7 +252,8 @@ async def list_transactions(
         ledger_id=ledger_id, date_from=date_from, date_to=date_to,
         category=category, account=account, min_amount=min_amount,
         max_amount=max_amount, q=q, limit=limit, cursor=cursor, tx_type=tx_type,
-        category_id=category_id, include_children=include_children, direct_only=direct_only,
+        category_id=category_id, category_ids=category_ids, include_children=include_children,
+        direct_only=direct_only, include_excluded=include_excluded,
         account_id=account_id, tag_id=tag_id, time_zone=time_zone,
     )
     return await _logged_call(

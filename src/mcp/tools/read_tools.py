@@ -157,8 +157,10 @@ def list_transactions(
     cursor: str | None = None,
     tx_type: str | None = None,
     category_id: str | None = None,
+    category_ids: list[str] | None = None,
     include_children: bool = True,
     direct_only: bool = False,
+    include_excluded: bool = True,
     account_id: str | None = None,
     tag_id: str | None = None,
     time_zone: str | None = None,
@@ -168,6 +170,7 @@ def list_transactions(
     LLM 友好参数:
       - date_from / date_to: ISO 日期(YYYY-MM-DD) 或 datetime
       - category / account: 名字(精确匹配,跟 LLM 提取出来的人类可读名对齐)
+      - category_ids: 多个分类 sync_id，匹配任一分类；空列表沿用 category_id
       - include_children: 按一级分类筛选时是否展开二级子分类（默认 true）
       - direct_only: 仅看直接记在该分类上的交易（设为 true 时覆盖 include_children）
       - q: 全文模糊搜备注
@@ -180,7 +183,8 @@ def list_transactions(
         filters = dict(ledger=led.id, user=user.id, date_from=date_from, date_to=date_to,
                        category=category, account=account, min_amount=min_amount,
                        max_amount=max_amount, q=q, tx_type=tx_type, category_id=category_id,
-                       include_children=include_children, direct_only=direct_only,
+                       category_ids=category_ids, include_children=include_children,
+                       direct_only=direct_only, include_excluded=include_excluded,
                        account_id=account_id, tag_id=tag_id, time_zone=time_zone)
         signature = fingerprint(filters)
         current_revision = revision(db, [led.id], led.user_id)
@@ -189,19 +193,22 @@ def list_transactions(
                              or continuation.get("revision") != current_revision):
             raise ValueError("CURSOR_INVALIDATED: filters, permissions or data changed; restart the query")
         query = select(ReadTxProjection).where(ReadTxProjection.ledger_id == led.id)
+        if not include_excluded:
+            query = query.where(ReadTxProjection.exclude_from_stats.is_(False))
         if tx_type:
             if tx_type not in {"income", "expense", "transfer"}:
                 raise ValueError("Invalid tx_type")
             query = query.where(ReadTxProjection.tx_type == tx_type)
+        requested_category_ids = category_ids or ([category_id] if category_id else [])
         owner_hierarchies = (
             load_owner_hierarchies(db, [led.user_id])
-            if (category_id or category)
+            if (requested_category_ids or category)
             else None
         )
-        if category_id:
+        if requested_category_ids:
             matched_sync_ids, legacy_pairs = expand_category_sync_ids(
                 owner_hierarchies or {},
-                [category_id],
+                requested_category_ids,
                 include_children=include_children,
                 direct_only=direct_only,
             )

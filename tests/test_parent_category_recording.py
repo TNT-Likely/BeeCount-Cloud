@@ -650,6 +650,38 @@ def test_mcp_list_analyze_and_summary_support_parent_category_hierarchy(monkeypa
         assert summary["top_categories"][0]["total"] == 165.0
         assert summary["top_categories"][0]["direct_total"] == 120.0
         assert summary["top_categories"][0]["sub_categories"][0]["category_name"] == "外卖"
+
+        for sid, category, name, amount, excluded in (
+            ("tx_other", "cat_transit", "交通", 15, False),
+            ("tx_excluded", "cat_food", "餐饮", 99, True),
+        ):
+            _push(
+                client, hdr_app, "lg1", "transaction", sid,
+                {
+                    "syncId": sid, "type": "expense", "amount": amount,
+                    "categoryId": category, "categoryName": name,
+                    "excludeFromStats": excluded, "happenedAt": "2026-06-12T08:00:00+00:00",
+                },
+            )
+
+        for ids, direct_only, expected in (
+            (["cat_food"], False, {"tx_p", "tx_c"}),
+            (["cat_food"], True, {"tx_p"}),
+            (["cat_food", "cat_transit"], False, {"tx_p", "tx_c", "tx_other"}),
+        ):
+            analysis = analysis_tools.analyze_transactions(
+                user, ledger_id="lg1", group_by="category",
+                filters=analysis_tools.TransactionFilter(
+                    category_ids=ids, direct_only=direct_only, tx_type="expense"
+                ),
+            )
+            args = {key: value for key, value in analysis["drill_down"].items()
+                    if key not in {"tool", "revision"}}
+            rows = mcp_read.list_transactions(user, **args)["items"]
+            assert {row["sync_id"] for row in rows} == expected
+            assert sum(row["native_amount"] or row["amount"] for row in rows) == analysis["totals"]["expense"]
+        regular = mcp_read.list_transactions(user, ledger_id="lg1", category_id="cat_food")
+        assert {row["sync_id"] for row in regular["items"]} == {"tx_p", "tx_c", "tx_excluded"}
     finally:
         app.dependency_overrides.clear()
 
