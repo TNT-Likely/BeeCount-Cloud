@@ -44,7 +44,12 @@ interface Props {
   onJumpToTransactionsWithQuery: (query: string) => void
   /** Top 卡片点击分类名时的钩子 — page 端反查 WorkspaceCategory 后派发详情。
    *  没传则 Top 卡片回退到 onJumpToTransactionsWithQuery。 */
-  onCategoryClickFromTop?: (name: string, kind: 'expense' | 'income') => void
+  onCategoryClickFromTop?: (
+    name: string,
+    kind: 'expense' | 'income',
+    categoryId?: string | null,
+    directOnly?: boolean,
+  ) => void
 }
 
 /**
@@ -136,8 +141,9 @@ export function OverviewSection({
           title={t('analytics.expenseTop5')}
           onClickCategory={
             onCategoryClickFromTop
-              ? (name) => onCategoryClickFromTop(name, 'expense')
-              : onJumpToTransactionsWithQuery
+              ? (name, categoryId, directOnly) =>
+                  onCategoryClickFromTop(name, 'expense', categoryId, directOnly)
+              : (name) => onJumpToTransactionsWithQuery(name)
           }
         />
         <TopCategoriesList
@@ -146,8 +152,9 @@ export function OverviewSection({
           title={t('analytics.incomeTop5')}
           onClickCategory={
             onCategoryClickFromTop
-              ? (name) => onCategoryClickFromTop(name, 'income')
-              : onJumpToTransactionsWithQuery
+              ? (name, categoryId, directOnly) =>
+                  onCategoryClickFromTop(name, 'income', categoryId, directOnly)
+              : (name) => onJumpToTransactionsWithQuery(name)
           }
         />
       </div>

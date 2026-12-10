@@ -16,10 +16,21 @@ export type TransactionLite = {
   amount: number
   happenedAt: string // ISO 8601
   note: string | null
+  categoryId?: string | null
   categoryName: string | null
   categoryKind: string | null
   accountName: string | null
   tagsList: string[]
+}
+
+/** 轻量分类层级元数据（用于年度报告将二级子分类向上归并到一级父分类）。 */
+export type AnnualReportCategoryRef = {
+  id: string
+  name: string
+  kind?: string | null
+  level?: number | null
+  parentSyncId?: string | null
+  parentName?: string | null
 }
 
 /** 分类聚合统计 */

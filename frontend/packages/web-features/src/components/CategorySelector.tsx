@@ -19,8 +19,8 @@ type CategorySelectorProps = {
   /** 自定义图标 cloud 文件预览 URL 表(从 useAttachmentCache 拿)。没传则
    *  custom 类型分类显示 sync 兜底字形。 */
   iconPreviewUrlByFileId?: Record<string, string>
-  /** 选定回调。父级有子分类时点击只切换展开,不会触发 onSelect。 */
-  onSelect: (category: WorkspaceCategory) => void
+  /** 选定回调。hasChildren=true 表示命中的是带子分类的一级父分类，供弹窗模式决定是否停留确认。 */
+  onSelect: (category: WorkspaceCategory, meta?: { hasChildren: boolean }) => void
   /** 没有任何分类时显示的占位文案。 */
   emptyText?: string
   /** 网格列数,默认 4。windows 大点的可传 6/8 摆得密一些。 */
@@ -29,20 +29,16 @@ type CategorySelectorProps = {
 }
 
 /**
- * 通用分类选择器 —— 1:1 复刻 app `lib/widgets/category/category_selector.dart`
- * 的交互模型:
+ * 通用分类选择器 —— 方案 1 交互模型（对齐 app `recording_category_section`）:
  *   - kind 切支出 / 收入,只展示对应方向的分类
  *   - 顶级分类按 4(默认)列网格平铺
- *   - 父级有子分类:点击切换展开/折叠,**不**触发 onSelect
- *   - 父级无子分类:点击直接 onSelect,同时折叠所有已展开的父级
- *   - 子级:点击直接 onSelect
- *   - 选中态用主题色 ring 高亮
+ *   - 父级有子分类:
+ *     - 首次点击(或从子类点回):立即选中该父分类(onSelect(top, { hasChildren: true }))并展开子级托盘
+ *     - 已选中且已展开时再次点击:折叠子级托盘,保持选中该父分类
+ *   - 父级无子分类:点击直接 onSelect(top, { hasChildren: false }),同时折叠任何已展开的父级
+ *   - 子级:点击直接 onSelect(child, { hasChildren: false })
+ *   - 选中态用主题色 ring 高亮;编辑已有父分类交易初始进入时高亮但默认折叠
  *   - 父级带子分类的右下角有"…"小徽章作为视觉提示
- *
- * 跟 mobile 的差异(纯 UI):
- *   - 用 ring + bg tint 替代纯 fill 圆形,跟 web 卡片风格一致
- *   - 图标走 web `CategoryIcon`(Material Symbols 字体子集 + custom 云文件)
- *   - 子级展开容器没有阴影,而是浅色背景 + border,跟 dialog 内嵌更协调
  */
 export function CategorySelector({
   kind,
@@ -57,9 +53,10 @@ export function CategorySelector({
   // 内部展开状态 —— 只有点击的父级允许同时展开 1 个,跟 mobile 一致。
   const [expandedParentId, setExpandedParentId] = useState<string | null>(null)
 
-  // 选中的分类如果是 level=2,自动展开它的父级,否则保持当前展开状态。仅在
-  // selectedId 变化(外部 set)时跑一次,内部点击后用户可能手动折叠。
+  // 选中的分类如果是 level=2,自动展开它的父级;若选中的是一级父分类则保持当前
+  // 展开状态(外部回显时默认折叠,内部点击父分类时保持展开)。切换 kind 时重置展开态。
   const lastSelectedRef = useRef<string | null | undefined>(null)
+  const lastKindRef = useRef<CategorySelectorKind>(kind)
 
   const { topLevels, childrenByParent } = useMemo(() => {
     const inKind = rows.filter((row) => row.kind === kind)
@@ -79,9 +76,22 @@ export function CategorySelector({
   )
 
   useEffect(() => {
+    const kindChanged = lastKindRef.current !== kind
+    if (kindChanged) {
+      lastKindRef.current = kind
+      if (selectedRow && selectedRow.kind === kind) {
+        const parentRow = categoryParent(selectedRow, rows)
+        setExpandedParentId(parentRow?.id ?? null)
+      } else {
+        setExpandedParentId(null)
+      }
+      lastSelectedRef.current = selectedId
+      return
+    }
     if (lastSelectedRef.current === selectedId) return
     lastSelectedRef.current = selectedId
     if (!selectedRow) return
+    if (selectedRow.kind !== kind) return
     const parentRow = categoryParent(selectedRow, rows)
     if (parentRow?.id) setExpandedParentId(parentRow.id)
   }, [selectedRow, selectedId, rows, kind])
@@ -111,11 +121,17 @@ export function CategorySelector({
     const childList = childrenByParent[top.id]
     const hasChildren = (childList?.length ?? 0) > 0
     if (hasChildren) {
-      setExpandedParentId((prev) => (prev === top.id ? null : top.id))
+      if (selectedId === top.id && expandedParentId === top.id) {
+        // 已选中该父分类且托盘已展开：再次点击收起托盘，保持选中该父分类
+        setExpandedParentId(null)
+        return
+      }
+      setExpandedParentId(top.id)
+      onSelect(top, { hasChildren: true })
     } else {
       // 父无子 → 直接选;同时折叠任何已展开的父级,跟 app 行为对齐
       setExpandedParentId(null)
-      onSelect(top)
+      onSelect(top, { hasChildren: false })
     }
   }
 
@@ -168,7 +184,7 @@ export function CategorySelector({
                         iconPreviewUrlByFileId={iconPreviewUrlByFileId}
                         selected={isSelected}
                         compact
-                        onTap={() => onSelect(child)}
+                        onTap={() => onSelect(child, { hasChildren: false })}
                       />
                     )
                   })}
@@ -213,6 +229,7 @@ function CategoryCell({
       onClick={onTap}
       className="group flex flex-col items-center gap-1.5 outline-none"
       aria-pressed={selected}
+      aria-expanded={hasChildren && !compact ? expanded : undefined}
     >
       <div className="relative">
         <div

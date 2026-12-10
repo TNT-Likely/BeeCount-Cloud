@@ -117,6 +117,8 @@ def list_attachments(
             ledger_id=ledger_id,
             q=q,
             category_sync_id=None,
+            include_children=True,
+            direct_only=False,
             date_from=None,
             date_to=None,
             limit=max(1, min(limit, 100)),
@@ -294,10 +296,18 @@ def export_transactions(
     tx_type: str | None = None,
     account_id: str | None = None,
     category_id: str | None = None,
+    include_children: bool = True,
+    direct_only: bool = False,
     tag_id: str | None = None,
     time_zone: str | None = None,
 ) -> dict[str, Any]:
     """Create a complete CSV snapshot (up to 50000 rows) with IDs, original/settlement currencies and flags. Fetch the saved CSV using its authenticated MCP resource URI."""
+    from ..routers.read._category_hierarchy import (
+        build_category_filter_clause,
+        expand_category_sync_ids,
+        load_owner_hierarchies,
+    )
+
     with rt.SessionLocal() as db:
         ledger = require_ledger(db, user, ledger_id)
         baseline = revision(db, [ledger.id], ledger.user_id)
@@ -315,7 +325,22 @@ def export_transactions(
                 raise ValueError("Invalid tx_type")
             query = query.where(ReadTxProjection.tx_type == tx_type)
         if category_id:
-            query = query.where(ReadTxProjection.category_sync_id == category_id)
+            hierarchies = load_owner_hierarchies(db, [ledger.user_id])
+            matched_sync_ids, legacy_pairs = expand_category_sync_ids(
+                hierarchies,
+                [category_id],
+                include_children=include_children,
+                direct_only=direct_only,
+            )
+            query = query.where(
+                build_category_filter_clause(
+                    sync_id_col=ReadTxProjection.category_sync_id,
+                    name_col=ReadTxProjection.category_name,
+                    kind_col=ReadTxProjection.category_kind,
+                    matched_sync_ids=matched_sync_ids,
+                    legacy_pairs=legacy_pairs,
+                )
+            )
         if account_id:
             from sqlalchemy import or_
 

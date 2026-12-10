@@ -224,6 +224,8 @@ async def list_transactions(
     cursor: str | None = None,
     tx_type: str | None = None,
     category_id: str | None = None,
+    include_children: bool = True,
+    direct_only: bool = False,
     account_id: str | None = None,
     tag_id: str | None = None,
     time_zone: str | None = None,
@@ -233,7 +235,10 @@ async def list_transactions(
     Args:
         ledger_id: Optional. If omitted, uses the active ledger.
         date_from, date_to: ISO dates (YYYY-MM-DD) or full ISO datetimes.
-        category: Exact category name match.
+        category: Exact category name match. Expands L2 subcategories by default when targeting an L1 parent.
+        category_id: Exact category sync_id match. Expands L2 subcategories by default when targeting an L1 parent.
+        include_children: Include L2 subcategories when filtering by an L1 parent category (default true).
+        direct_only: Match only transactions directly on the specified category without subcategories (default false).
         account: Exact account name match (matches account/from_account/to_account).
         min_amount, max_amount: Filter by absolute amount.
         q: Substring match against note.
@@ -243,7 +248,8 @@ async def list_transactions(
         ledger_id=ledger_id, date_from=date_from, date_to=date_to,
         category=category, account=account, min_amount=min_amount,
         max_amount=max_amount, q=q, limit=limit, cursor=cursor, tx_type=tx_type,
-        category_id=category_id, account_id=account_id, tag_id=tag_id, time_zone=time_zone,
+        category_id=category_id, include_children=include_children, direct_only=direct_only,
+        account_id=account_id, tag_id=tag_id, time_zone=time_zone,
     )
     return await _logged_call(
         ctx, name="list_transactions", scope=SCOPE_MCP_READ, kwargs=kw,

@@ -30,7 +30,11 @@ from ...services.ai import (
     get_user_custom_prompt,
     resolve_chat_provider,
 )
-from .parse_tx_image import SchemaInvalidError, _load_ledger_context, _normalize_drafts
+from .parse_tx_image import (
+    SchemaInvalidError,
+    _load_ledger_context_with_hierarchy,
+    _normalize_drafts,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -64,7 +68,9 @@ async def parse_tx_text(
             detail={"error_code": "AI_NO_CHAT_PROVIDER", "message": str(exc)},
         )
 
-    cats, accts, ledger_currency = _load_ledger_context(db, req.ledger_id, current_user.id)
+    cats, cat_hierarchy, accts, ledger_currency = _load_ledger_context_with_hierarchy(
+        db, req.ledger_id, current_user.id
+    )
     logger.debug(
         "ai.parse_tx_text ledger_context cats=%d accts=%d base=%s sample_cats=%s",
         len(cats), len(accts), ledger_currency, cats[:10],
@@ -74,6 +80,7 @@ async def parse_tx_text(
     messages = build_parse_tx_text_messages(
         text=req.text,
         categories=cats,
+        category_hierarchy=cat_hierarchy,
         accounts=accts,
         ledger_currency=ledger_currency,
         now=datetime.now(timezone.utc),

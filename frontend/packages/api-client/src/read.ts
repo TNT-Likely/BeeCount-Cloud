@@ -134,6 +134,10 @@ export async function fetchWorkspaceTransactions(
     txSyncId?: string
     tagSyncId?: string
     categorySyncId?: string
+    /** 按一级父分类筛选时是否展开二级子分类（默认 true）。 */
+    includeChildren?: boolean
+    /** 仅查询直接记在该分类上的交易（不展开子分类）。 */
+    directOnly?: boolean
     accountSyncId?: string
     /** 金额下限(含),按 abs 比较 */
     amountMin?: number
@@ -156,6 +160,8 @@ export async function fetchWorkspaceTransactions(
   if (options?.txSyncId) query.set('tx_sync_id', options.txSyncId)
   if (options?.tagSyncId) query.set('tag_sync_id', options.tagSyncId)
   if (options?.categorySyncId) query.set('category_sync_id', options.categorySyncId)
+  if (options?.includeChildren === false) query.set('include_children', 'false')
+  if (options?.directOnly) query.set('direct_only', 'true')
   if (options?.accountSyncId) query.set('account_sync_id', options.accountSyncId)
   if (typeof options?.amountMin === 'number') query.set('amount_min', `${options.amountMin}`)
   if (typeof options?.amountMax === 'number') query.set('amount_max', `${options.amountMax}`)
@@ -321,6 +327,8 @@ export type DownloadCsvOptions = {
   accountName?: string
   accountSyncId?: string
   categorySyncId?: string
+  includeChildren?: boolean
+  directOnly?: boolean
   tagSyncId?: string
   amountMin?: number
   amountMax?: number
@@ -364,6 +372,8 @@ export async function downloadWorkspaceTransactionsCsv(
     if (options.accountName) query.set('account_name', options.accountName)
     if (options.accountSyncId) query.set('account_sync_id', options.accountSyncId)
     if (options.categorySyncId) query.set('category_sync_id', options.categorySyncId)
+    if (options.includeChildren === false) query.set('include_children', 'false')
+    if (options.directOnly) query.set('direct_only', 'true')
     if (options.tagSyncId) query.set('tag_sync_id', options.tagSyncId)
     if (typeof options.amountMin === 'number')
       query.set('amount_min', `${options.amountMin}`)

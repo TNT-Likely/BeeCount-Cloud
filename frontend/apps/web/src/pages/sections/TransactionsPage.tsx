@@ -133,10 +133,12 @@ type TxFilter = {
   dateFrom: string
   /** 日期上限(含整天)。提交时换成 next-day 00:00 传给 server 的 date_to。 */
   dateTo: string
-  /** 分类 syncId 精确过滤。空 = 不限。 */
+  /** 分类 syncId 过滤。空 = 不限。 */
   categorySyncId: string
-  /** 分类显示名(用来在按钮上展示当前选中,UI 维度,不传给 server)。 */
+  /** 分类显示名(用来在按钮/标签上展示当前选中,UI 维度,不传给 server)。 */
   categoryName: string
+  /** 是否仅看直接归属该父分类的交易（未细分）；重选/清除分类时必须复位为 false。 */
+  directOnly: boolean
   /** 标签 syncId 精确过滤。空 = 不限。 */
   tagSyncId: string
   /** 标签显示名(同上,UI 维度)。 */
@@ -159,11 +161,20 @@ function defaultTxFilter(): TxFilter {
     dateTo: '',
     categorySyncId: '',
     categoryName: '',
+    directOnly: false,
     tagSyncId: '',
     tagName: '',
   }
 }
 
+
+function categoryFilterFromUrl(params: URLSearchParams) {
+  const categorySyncId = (params.get('category_sync_id') || '').trim()
+  if (!categorySyncId) return null
+  const categoryName = (params.get('category_name') || '').trim()
+  const directOnly = ['true', '1'].includes(params.get('direct_only') || '')
+  return { categorySyncId, categoryName, directOnly }
+}
 
 function txFilterStorageKey(userId: string, ledgerFilter: string): string {
   const normalizedUserId = (userId || 'anonymous').trim() || 'anonymous'
@@ -188,6 +199,7 @@ function parseStoredTxFilter(raw: string | null): TxFilter | null {
       dateTo: typeof parsed.dateTo === 'string' ? parsed.dateTo : '',
       categorySyncId: typeof parsed.categorySyncId === 'string' ? parsed.categorySyncId : '',
       categoryName: typeof parsed.categoryName === 'string' ? parsed.categoryName : '',
+      directOnly: Boolean(parsed.directOnly) && Boolean(parsed.categorySyncId),
       tagSyncId: typeof parsed.tagSyncId === 'string' ? parsed.tagSyncId : '',
       tagName: typeof parsed.tagName === 'string' ? parsed.tagName : '',
     }
@@ -292,15 +304,6 @@ export function TransactionsPage() {
   // 原来用 Notice 顶栏显示成功/失败,改成 toast 后不再需要这个 state。
   const [baseChangeId, setBaseChangeId] = useState(0)
 
-  // 列表数据走 PageDataCache(按账本分桶),切走再切回不闪烁。
-  // 分页 / filter state 不进 cache —— 它们跟当前页面会话强相关,stale
-  // 没有意义(用户期望 re-enter 时回到 page 1 看最新)。
-  const txBucket = activeLedgerId || '__none__'
-  const [transactions, setTransactions] = usePageCache<ReadTransaction[]>(
-    `transactions:${txBucket}:rows`,
-    []
-  )
-  const [txTotal, setTxTotal] = usePageCache<number>(`transactions:${txBucket}:total`, 0)
   const [txPage, setTxPage] = useState(1)
   const [txPageSize, setTxPageSize] = useState(TX_PAGE_SIZE_DEFAULT)
   // accounts / categories / tags 是全局字典,用于 form 下拉选项,跨页面共享一份。
@@ -358,6 +361,18 @@ export function TransactionsPage() {
     if (urlQ && urlQ !== listQuery) {
       setListQueryRaw(urlQ)
     }
+    const category = categoryFilterFromUrl(searchParams)
+    if (category) {
+      const applyCategory = (filter: TxFilter) =>
+        filter.categorySyncId === category.categorySyncId &&
+        filter.categoryName === category.categoryName &&
+        filter.directOnly === category.directOnly
+          ? filter
+          : { ...filter, ...category }
+      setTxFilterApplied(applyCategory)
+      setTxFilterDraft(applyCategory)
+      setTxPage(1)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams])
 
@@ -386,8 +401,39 @@ export function TransactionsPage() {
 
   const [txWriteLedgerId, setTxWriteLedgerId] = useState('')
 
-  const [txFilterApplied, setTxFilterApplied] = useState<TxFilter>(defaultTxFilter)
-  const [txFilterDraft, setTxFilterDraft] = useState<TxFilter>(defaultTxFilter)
+  const initialTxFilter = () => ({
+    ...defaultTxFilter(),
+    ...categoryFilterFromUrl(searchParams),
+  })
+  const [txFilterApplied, setTxFilterApplied] = useState<TxFilter>(initialTxFilter)
+  const [txFilterDraft, setTxFilterDraft] = useState<TxFilter>(initialTxFilter)
+  const txUserId = isAdminUser && listUserFilter !== '__all__' ? listUserFilter : undefined
+  const txReadScope = JSON.stringify([
+    sessionUserId,
+    activeLedgerId,
+    txUserId,
+    listQuery,
+    txFilterApplied.txType,
+    txFilterApplied.accountName,
+    txFilterApplied.categorySyncId,
+    txFilterApplied.directOnly,
+    txFilterApplied.tagSyncId,
+    txFilterApplied.amountMin,
+    txFilterApplied.amountMax,
+    txFilterApplied.dateFrom,
+    txFilterApplied.dateTo,
+    txPage,
+    txPageSize,
+  ])
+  const txRequest = useRef({ scope: txReadScope, sequence: 0 })
+  txRequest.current.scope = txReadScope
+  const [txResult, setTxResult] = usePageCache<{
+    scope: string
+    items: ReadTransaction[]
+    total: number
+  } | null>(`transactions:${activeLedgerId || '__none__'}:result`, null)
+  const transactions = txResult?.scope === txReadScope ? txResult.items : []
+  const txTotal = txResult?.scope === txReadScope ? txResult.total : 0
   const [txFilterOpen, setTxFilterOpen] = useState(false)
   // filter dialog 内嵌的 category / tag picker。这两个 dialog 跟 filter dialog
   // 同级渲染(filter dialog z-index 之外),避免嵌套 dialog 导致 portal 抖动。
@@ -608,7 +654,9 @@ export function TransactionsPage() {
       // 交易是账本内的,按 ledger 过滤;账户/分类/标签都是 **用户全局**
       // (Flutter schema:Categories/Accounts/Tags 表都没 ledger_id 字段,一套
       // 跨所有账本共享)—— 拉字典不要按 ledger 过滤,避免多账本下漏数据。
-      const txUserId = isAdminUser && listUserFilter !== '__all__' ? listUserFilter : undefined
+      // An earlier navigation or refresh callback can resume after the active filters change.
+      if (txRequest.current.scope !== txReadScope) return
+      const sequence = ++txRequest.current.sequence
       // 把 filter draft / 应用值里 stringy 的字段转成 server 期望的形式:
       //   - amountMin/Max: '' → undefined,'12.5' → 12.5
       //   - dateFrom: 'YYYY-MM-DD' → ISO datetime 当天 00:00 (UTC)
@@ -635,6 +683,7 @@ export function TransactionsPage() {
           txType: txFilterApplied.txType || undefined,
           accountName: txFilterApplied.accountName || undefined,
           categorySyncId: txFilterApplied.categorySyncId || undefined,
+          directOnly: txFilterApplied.directOnly || undefined,
           tagSyncId: txFilterApplied.tagSyncId || undefined,
           amountMin: Number.isFinite(minNum) && txFilterApplied.amountMin ? minNum : undefined,
           amountMax: Number.isFinite(maxNum) && txFilterApplied.amountMax ? maxNum : undefined,
@@ -647,8 +696,8 @@ export function TransactionsPage() {
         fetchWorkspaceCategories(token, { userId: txUserId, limit: 500 }),
         fetchWorkspaceTags(token, { userId: txUserId, limit: 500 })
       ])
-      setTransactions(txPageResult.items)
-      setTxTotal(txPageResult.total)
+      if (txRequest.current.scope !== txReadScope || txRequest.current.sequence !== sequence) return
+      setTxResult({ scope: txReadScope, items: txPageResult.items, total: txPageResult.total })
       if (txPageResult.total > 0 && txPage > 1 && txPageResult.items.length === 0) {
         const lastPage = Math.max(1, Math.ceil(txPageResult.total / txPageSize))
         if (lastPage !== txPage) {
@@ -809,13 +858,18 @@ export function TransactionsPage() {
     txFilterRestoreInProgressRef.current = true
     const stored = parseStoredTxFilter(window.localStorage.getItem(txFilterPersistKey))
     const nextFilter = stored ?? defaultTxFilter()
-    // URL `?q=xxx` 优先 —— 从 CmdK / Overview TopCategory 跳过来时 URL 带的
-    // 搜索词必须落到输入框,不能被 localStorage 里的旧值盖掉。
+    // URL `?q=xxx` / `?category_sync_id=...&direct_only=true` 优先 —— 从 CmdK /
+    // Overview / CategoryDetail 跳过来时 URL 参数必须生效,不能被 localStorage 盖掉。
     const urlQ = searchParams.get('q')
     const effectiveQ = urlQ && urlQ.trim().length > 0 ? urlQ : nextFilter.q
+    const mergedFilter: TxFilter = {
+      ...nextFilter,
+      ...categoryFilterFromUrl(searchParams),
+      q: effectiveQ,
+    }
     setListQuery(effectiveQ)
-    setTxFilterApplied({ ...nextFilter, q: effectiveQ })
-    setTxFilterDraft({ ...nextFilter, q: effectiveQ })
+    setTxFilterApplied(mergedFilter)
+    setTxFilterDraft(mergedFilter)
     setTxPage(1)
     queueMicrotask(() => {
       txFilterRestoreInProgressRef.current = false
@@ -1119,13 +1173,32 @@ export function TransactionsPage() {
     setTxFilterOpen(true)
   }
 
+  const clearCategoryUrlParams = useCallback(() => {
+    if (
+      !searchParams.has('category_sync_id') &&
+      !searchParams.has('category_name') &&
+      !searchParams.has('direct_only')
+    ) {
+      return
+    }
+    const next = new URLSearchParams(searchParams)
+    next.delete('category_sync_id')
+    next.delete('category_name')
+    next.delete('direct_only')
+    setSearchParams(next, { replace: true })
+  }, [searchParams, setSearchParams])
+
   const onApplyTxFilter = () => {
-    const next = { ...txFilterDraft }
+    const next: TxFilter = {
+      ...txFilterDraft,
+      directOnly: Boolean(txFilterDraft.categorySyncId) && Boolean(txFilterDraft.directOnly),
+    }
     // 整体替换 applied(不再 spread prev),保证 draft 里清掉的字段也真的清掉。
     setTxFilterApplied(next)
     setListQuery(next.q)
     setTxPage(1)
     setTxFilterOpen(false)
+    clearCategoryUrlParams()
   }
 
   const onResetTxFilter = () => {
@@ -1135,6 +1208,7 @@ export function TransactionsPage() {
     setListQuery('')
     setTxPage(1)
     setTxFilterOpen(false)
+    clearCategoryUrlParams()
   }
 
   const resolveTxAttachmentPreviewUrl = useCallback(
@@ -1285,7 +1359,11 @@ export function TransactionsPage() {
         note: txForm.note || null,
         category_name: isTransfer ? null : categoryName || null,
         category_kind: isTransfer ? null : categoryKind || null,
-        category_id: isTransfer ? null : categoryByKey.get(`${categoryKind}:${categoryName.toLowerCase()}`) || null,
+        category_id: isTransfer
+          ? null
+          : (txForm.category_id || '').trim() ||
+            categoryByKey.get(`${categoryKind}:${categoryName.toLowerCase()}`) ||
+            null,
         account_name: isTransfer ? null : accountName || null,
         account_id: isTransfer ? null : accountByName.get(accountName.toLowerCase()) || null,
         from_account_name: isTransfer ? fromAccountName || null : null,
@@ -1686,6 +1764,7 @@ export function TransactionsPage() {
                             q: listQuery || filter.q || undefined,
                             accountName: filter.accountName || undefined,
                             categorySyncId: filter.categorySyncId || undefined,
+                            directOnly: filter.directOnly || undefined,
                             tagSyncId: filter.tagSyncId || undefined,
                             amountMin: filter.amountMin
                               ? Number(filter.amountMin)
@@ -1731,6 +1810,44 @@ export function TransactionsPage() {
                 ) : null}
                 </div>
               </div>
+              {txFilterApplied.categorySyncId ? (
+                <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1 text-primary">
+                    <span>
+                      {(txFilterApplied.categoryName ||
+                        txWriteCategories.find((c) => c.id === txFilterApplied.categorySyncId)?.name ||
+                        categories.find((c) => c.id === txFilterApplied.categorySyncId)?.name ||
+                        txFilterApplied.categorySyncId) +
+                        (txFilterApplied.directOnly
+                          ? ` · ${t('analytics.category.unspecified')}`
+                          : '')}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={t('common.remove')}
+                      className="ml-0.5 rounded-full px-1 hover:bg-primary/20"
+                      onClick={() => {
+                        setTxFilterApplied((prev) => ({
+                          ...prev,
+                          categorySyncId: '',
+                          categoryName: '',
+                          directOnly: false,
+                        }))
+                        setTxFilterDraft((prev) => ({
+                          ...prev,
+                          categorySyncId: '',
+                          categoryName: '',
+                          directOnly: false,
+                        }))
+                        setTxPage(1)
+                        clearCategoryUrlParams()
+                      }}
+                    >
+                      ×
+                    </button>
+                  </span>
+                </div>
+              ) : null}
               {selectionMode ? (
                 <SelectionToolbar
                   selectedCount={selectedTxIds.size}
@@ -1804,6 +1921,7 @@ export function TransactionsPage() {
                     amount: String(tx.amount),
                     happened_at: tx.happened_at,
                     note: tx.note || '',
+                    category_id: tx.category_id || '',
                     category_name: tx.category_name || '',
                     category_kind: (tx.category_kind as TxForm['category_kind']) || 'expense',
                     account_name: tx.account_name || '',
@@ -2008,7 +2126,11 @@ export function TransactionsPage() {
                   <span className={`flex-1 truncate ${
                     txFilterDraft.categoryName ? '' : 'text-muted-foreground'
                   }`}>
-                    {txFilterDraft.categoryName || t('shell.filter.all')}
+                    {txFilterDraft.categoryName
+                      ? txFilterDraft.directOnly
+                        ? `${txFilterDraft.categoryName} · ${t('analytics.category.unspecified')}`
+                        : txFilterDraft.categoryName
+                      : t('shell.filter.all')}
                   </span>
                   <span className="text-xs text-muted-foreground opacity-60">▾</span>
                 </button>
@@ -2021,6 +2143,7 @@ export function TransactionsPage() {
                         ...prev,
                         categorySyncId: '',
                         categoryName: '',
+                        directOnly: false,
                       }))
                     }
                   >
@@ -2090,6 +2213,7 @@ export function TransactionsPage() {
             ...prev,
             categorySyncId: cat.id,
             categoryName: cat.name,
+            directOnly: false,
           }))
         }
       />

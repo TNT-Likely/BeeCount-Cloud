@@ -369,10 +369,21 @@ export type WorkspaceAnalyticsSeriesItem = {
   balance: number
 }
 
-export type WorkspaceAnalyticsCategoryRank = {
+export type WorkspaceAnalyticsSubCategoryRank = {
+  category_id?: string | null
   category_name: string
   total: number
   tx_count: number
+}
+
+export type WorkspaceAnalyticsCategoryRank = {
+  category_id?: string | null
+  category_name: string
+  total: number
+  tx_count: number
+  direct_total?: number
+  direct_tx_count?: number
+  sub_categories?: WorkspaceAnalyticsSubCategoryRank[]
 }
 
 export type WorkspaceAnalyticsAnomalyAttribution = {

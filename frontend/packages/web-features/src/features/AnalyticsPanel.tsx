@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 
 import {
   Badge,
@@ -24,6 +24,7 @@ type AnalyticsPanelProps = {
 
 export function AnalyticsPanel({ data }: AnalyticsPanelProps) {
   const t = useT()
+  const [expandedRanks, setExpandedRanks] = useState<Record<string, boolean>>({})
 
   const summary = data?.summary || {
     transaction_count: 0,
@@ -210,13 +211,75 @@ export function AnalyticsPanel({ data }: AnalyticsPanelProps) {
                     </TableCell>
                   </TableRow>
                 ) : null}
-                {categoryRanks.map((item) => (
-                  <TableRow key={item.category_name} className="odd:bg-muted/20">
-                    <TableCell>{item.category_name}</TableCell>
-                    <TableCell>{formatAmountCny(item.total)}</TableCell>
-                    <TableCell>{item.tx_count}</TableCell>
-                  </TableRow>
-                ))}
+                {categoryRanks.map((item) => {
+                  const rowKey = item.category_id || item.category_name
+                  const subs = item.sub_categories || []
+                  const directTotal = item.direct_total ?? 0
+                  const directCount = item.direct_tx_count ?? 0
+                  const hasBreakdown = subs.length > 0
+                  const isExpanded = Boolean(expandedRanks[rowKey])
+                  const showUnspecified = hasBreakdown && directTotal > 0
+                  return (
+                    <Fragment key={rowKey}>
+                      <TableRow
+                        className={`odd:bg-muted/20 ${hasBreakdown ? 'cursor-pointer hover:bg-muted/40' : ''}`}
+                        onClick={
+                          hasBreakdown
+                            ? () =>
+                                setExpandedRanks((prev) => ({
+                                  ...prev,
+                                  [rowKey]: !prev[rowKey],
+                                }))
+                            : undefined
+                        }
+                      >
+                        <TableCell>
+                          <span className="inline-flex items-center gap-1.5">
+                            {hasBreakdown ? (
+                              <span
+                                className="inline-block w-3 text-xs text-muted-foreground"
+                                aria-hidden
+                              >
+                                {isExpanded ? '▾' : '▸'}
+                              </span>
+                            ) : null}
+                            <span>{item.category_name}</span>
+                          </span>
+                        </TableCell>
+                        <TableCell>{formatAmountCny(item.total)}</TableCell>
+                        <TableCell>{item.tx_count}</TableCell>
+                      </TableRow>
+                      {hasBreakdown && isExpanded
+                        ? (
+                            <>
+                              {subs.map((sub) => (
+                                <TableRow
+                                  key={`${rowKey}:sub:${sub.category_id || sub.category_name}`}
+                                  className="bg-muted/10 text-xs text-muted-foreground"
+                                >
+                                  <TableCell className="pl-8">{sub.category_name}</TableCell>
+                                  <TableCell>{formatAmountCny(sub.total)}</TableCell>
+                                  <TableCell>{sub.tx_count}</TableCell>
+                                </TableRow>
+                              ))}
+                              {showUnspecified ? (
+                                <TableRow
+                                  key={`${rowKey}:direct`}
+                                  className="bg-muted/10 text-xs text-muted-foreground"
+                                >
+                                  <TableCell className="pl-8 italic">
+                                    {t('analytics.category.unspecified')}
+                                  </TableCell>
+                                  <TableCell>{formatAmountCny(directTotal)}</TableCell>
+                                  <TableCell>{directCount}</TableCell>
+                                </TableRow>
+                              ) : null}
+                            </>
+                          )
+                        : null}
+                    </Fragment>
+                  )
+                })}
               </TableBody>
             </Table>
           </div>

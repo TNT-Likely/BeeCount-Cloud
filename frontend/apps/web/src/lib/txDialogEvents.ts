@@ -102,6 +102,8 @@ export type DetailScope = 'all' | 'current'
 
 export type DetailOpenOptions = {
   defaultScope?: DetailScope
+  /** 仅分类详情使用：true 表示仅查看直接归属该父分类的交易（未细分）。 */
+  directOnly?: boolean
 }
 
 // ========== Account ==========
@@ -216,6 +218,7 @@ const EDIT_CATEGORY_EVENT = 'bee:open-edit-category'
 type CategoryDetailPayload = {
   category: WorkspaceCategory
   defaultScope: DetailScope
+  directOnly?: boolean
 }
 
 export function dispatchOpenDetailCategory(
@@ -225,6 +228,7 @@ export function dispatchOpenDetailCategory(
   const payload: CategoryDetailPayload = {
     category,
     defaultScope: options?.defaultScope ?? 'current',
+    directOnly: options?.directOnly ?? false,
   }
   window.dispatchEvent(
     new CustomEvent(DETAIL_CATEGORY_EVENT, { detail: payload }),
@@ -238,11 +242,19 @@ export function dispatchOpenEditCategory(category: WorkspaceCategory) {
 }
 
 export function onOpenDetailCategory(
-  handler: (category: WorkspaceCategory, defaultScope: DetailScope) => void,
+  handler: (
+    category: WorkspaceCategory,
+    defaultScope: DetailScope,
+    options?: { directOnly?: boolean },
+  ) => void,
 ): () => void {
   const wrapped = (e: Event) => {
     const detail = (e as CustomEvent<CategoryDetailPayload>).detail
-    if (detail?.category) handler(detail.category, detail.defaultScope)
+    if (detail?.category) {
+      handler(detail.category, detail.defaultScope, {
+        directOnly: Boolean(detail.directOnly),
+      })
+    }
   }
   window.addEventListener(DETAIL_CATEGORY_EVENT, wrapped)
   return () => window.removeEventListener(DETAIL_CATEGORY_EVENT, wrapped)

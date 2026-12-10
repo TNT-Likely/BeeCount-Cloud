@@ -14,8 +14,8 @@ import {
   useLocale,
   useT,
 } from '@beecount/ui'
-import { Amount, CategoryIcon, periodLabel, TransactionList } from '@beecount/web-features'
-import { ArrowRight, Edit3, TrendingDown, TrendingUp } from 'lucide-react'
+import { Amount, CategoryIcon, categoryParent, periodLabel, TransactionList } from '@beecount/web-features'
+import { ArrowLeft, ArrowRight, ChevronRight, Edit3, TrendingDown, TrendingUp } from 'lucide-react'
 
 import { useAuth } from '../../context/AuthContext'
 import { formatCompactTick } from '../../i18n/format'
@@ -34,6 +34,13 @@ import {
 
 interface Props {
   category: WorkspaceCategory | null
+  /** 当前作用域完整分类目录（用于展示二级分类拆解、父分类回退导航）。 */
+  allCategories?: WorkspaceCategory[]
+  /** 是否仅查看直接归属当前分类的交易（未细分模式）。 */
+  directOnly?: boolean
+  onDirectOnlyChange?: (directOnly: boolean) => void
+  /** 点击二级子分类或父分类面包屑时的原地切换回调（不叠加多层弹窗）。 */
+  onSelectCategory?: (category: WorkspaceCategory, directOnly?: boolean) => void
   /** 账本作用域:'all' 跨账本聚合,'current' 仅当前账本。控制交易列表 +
    *  统计的 ledger filter,顶部 toggle 可切换。 */
   scope: DetailScope
@@ -59,7 +66,7 @@ interface Props {
   onLoadMore: (categorySyncId: string, offset: number) => void
   onEdit: (category: WorkspaceCategory) => void
   onPreviewAttachment?: (refs: AttachmentRef[], startIndex: number) => Promise<void>
-  onJumpToTransactions?: (category: WorkspaceCategory) => void
+  onJumpToTransactions?: (category: WorkspaceCategory, directOnly?: boolean) => void
   /** 当前账本的每月起始日（1-28），用于把交易折算到正确的记账周期桶。默认 1 = 自然月。 */
   ledgerMonthStartDay?: number
 }
@@ -96,6 +103,10 @@ interface StatsAgg {
  */
 export function CategoryDetailDialog({
   category,
+  allCategories = [],
+  directOnly = false,
+  onDirectOnlyChange,
+  onSelectCategory,
   scope,
   onScopeChange,
   currency,
@@ -141,6 +152,64 @@ export function CategoryDetailDialog({
     return agg
   }, [category, statsTransactions, tagColorByName, ledgerMonthStartDay])
 
+  const parentCategory = useMemo<WorkspaceCategory | null>(() => {
+    if (!category || allCategories.length === 0) return null
+    return categoryParent(category, allCategories) ?? null
+  }, [category, allCategories])
+
+  const subBreakdown = useMemo(() => {
+    if (!category || directOnly) return null
+    const catById = new Map<string, WorkspaceCategory>()
+    for (const c of allCategories) {
+      if (c.id) catById.set(c.id, c)
+    }
+    let directAmount = 0
+    let directCount = 0
+    const childMap = new Map<
+      string,
+      {
+        id: string | null
+        name: string
+        amount: number
+        count: number
+        category: WorkspaceCategory | null
+      }
+    >()
+    for (const tx of statsTransactions) {
+      const amt = Math.abs(Number(tx.native_amount ?? tx.amount) || 0)
+      const txCatId = (tx.category_id || '').trim()
+      const isDirect = txCatId
+        ? txCatId === category.id
+        : (tx.category_name || '').trim() === (category.name || '').trim()
+      if (isDirect) {
+        directAmount += amt
+        directCount += 1
+      } else {
+        const key = txCatId || `name:${(tx.category_name || '').trim()}`
+        const resolved = txCatId ? catById.get(txCatId) ?? null : null
+        const slot = childMap.get(key) || {
+          id: txCatId || null,
+          name: resolved?.name || tx.category_name || t('home.topCat.uncategorized'),
+          amount: 0,
+          count: 0,
+          category: resolved,
+        }
+        slot.amount += amt
+        slot.count += 1
+        childMap.set(key, slot)
+      }
+    }
+    const children = Array.from(childMap.values()).sort(
+      (a, b) => b.amount - a.amount || a.name.localeCompare(b.name),
+    )
+    if (children.length === 0) return null
+    return {
+      children,
+      directAmount,
+      directCount,
+      showUnspecified: directCount > 0 && children.length > 0,
+    }
+  }, [category, directOnly, allCategories, statsTransactions, t])
   const kindLabel = category
     ? category.kind === 'expense'
       ? t('enum.txType.expense')
@@ -186,7 +255,14 @@ export function CategoryDetailDialog({
               </span>
             ) : null}
             <div className="flex min-w-0 flex-col">
-              <span className="truncate text-lg font-semibold">{category?.name || ''}</span>
+              <div className="flex items-center gap-2">
+                <span className="truncate text-lg font-semibold">{category?.name || ''}</span>
+                {directOnly ? (
+                  <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                    {t('analytics.category.unspecified')}
+                  </span>
+                ) : null}
+              </div>
               <span
                 className={`mt-0.5 flex items-center gap-1.5 text-[11px] font-normal uppercase tracking-[0.18em] ${kindToneClass}`}
               >
@@ -196,7 +272,18 @@ export function CategoryDetailDialog({
                   <TrendingUp className="h-3 w-3" />
                 ) : null}
                 <span>{kindLabel}</span>
-                {category?.parent_name ? (
+                {parentCategory && onSelectCategory ? (
+                  <>
+                    <span className="text-muted-foreground/60">·</span>
+                    <button
+                      type="button"
+                      onClick={() => onSelectCategory(parentCategory, false)}
+                      className="normal-case tracking-normal text-primary hover:underline"
+                    >
+                      {parentCategory.name}
+                    </button>
+                  </>
+                ) : category?.parent_name ? (
                   <>
                     <span className="text-muted-foreground/60">·</span>
                     <span className="normal-case tracking-normal text-muted-foreground">
@@ -213,6 +300,24 @@ export function CategoryDetailDialog({
         {category ? (
           <div className="flex min-h-0 flex-1 flex-col">
             <div className="min-h-0 flex-1 overflow-y-auto">
+              {directOnly ? (
+                <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-primary/5 px-6 py-2 text-xs">
+                  <span className="text-muted-foreground">
+                    {t('detail.category.directOnlyHint')}
+                  </span>
+                  {onDirectOnlyChange ? (
+                    <button
+                      type="button"
+                      onClick={() => onDirectOnlyChange(false)}
+                      className="inline-flex shrink-0 items-center gap-1 font-medium text-primary hover:underline"
+                    >
+                      <ArrowLeft className="h-3 w-3" />
+                      {t('detail.category.backToFamily')}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+
               <KpiRow
                 stats={stats}
                 statsLoading={statsLoading}
@@ -220,6 +325,124 @@ export function CategoryDetailDialog({
                 amountTone={kindAmountTone}
                 t={t}
               />
+
+              {subBreakdown ? (
+                <div className="border-b border-border/60 px-6 py-4">
+                  <div className="mb-2.5 text-[11px] uppercase tracking-widest text-muted-foreground">
+                    {t('detail.category.subcategories')}
+                  </div>
+                  <ul className="space-y-2">
+                    {subBreakdown.children.map((sub) => {
+                      const pct =
+                        stats && stats.total > 0 ? (sub.amount / stats.total) * 100 : 0
+                      const clickable = Boolean(sub.category && onSelectCategory)
+                      return (
+                        <li
+                          key={sub.id || sub.name}
+                          className={`rounded-md px-2 py-1.5 transition-colors ${
+                            clickable ? 'cursor-pointer hover:bg-muted/50' : ''
+                          }`}
+                          onClick={() => {
+                            if (sub.category && onSelectCategory) {
+                              onSelectCategory(sub.category, false)
+                            }
+                          }}
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="inline-flex min-w-0 items-center gap-1.5">
+                              <span className="truncate font-medium">{sub.name}</span>
+                              <span className="shrink-0 text-[10px] text-muted-foreground">
+                                {sub.count}
+                                {t('home.topCat.countUnit')}
+                              </span>
+                            </span>
+                            <span className="inline-flex shrink-0 items-center gap-1.5">
+                              <Amount
+                                value={sub.amount}
+                                currency={currency}
+                                size="xs"
+                                bold
+                                tone={kindAmountTone}
+                              />
+                              <span className="w-10 text-right font-mono text-[10px] text-muted-foreground tabular-nums">
+                                {pct.toFixed(1)}%
+                              </span>
+                              {clickable ? (
+                                <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+                              ) : null}
+                            </span>
+                          </div>
+                          <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-muted/40">
+                            <div
+                              className={`h-full rounded-full ${
+                                kindAmountTone === 'negative'
+                                  ? 'bg-expense/70'
+                                  : kindAmountTone === 'positive'
+                                    ? 'bg-income/70'
+                                    : 'bg-foreground/30'
+                              }`}
+                              style={{ width: `${Math.min(100, pct)}%` }}
+                            />
+                          </div>
+                        </li>
+                      )
+                    })}
+                    {subBreakdown.showUnspecified ? (
+                      <li
+                        key="__direct_unspecified__"
+                        className={`rounded-md px-2 py-1.5 transition-colors ${
+                          onDirectOnlyChange ? 'cursor-pointer hover:bg-muted/50' : ''
+                        }`}
+                        onClick={() => onDirectOnlyChange?.(true)}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="inline-flex min-w-0 items-center gap-1.5">
+                            <span className="truncate italic text-muted-foreground">
+                              {t('analytics.category.unspecified')}
+                            </span>
+                            <span className="shrink-0 text-[10px] text-muted-foreground">
+                              {subBreakdown.directCount}
+                              {t('home.topCat.countUnit')}
+                            </span>
+                          </span>
+                          <span className="inline-flex shrink-0 items-center gap-1.5">
+                            <Amount
+                              value={subBreakdown.directAmount}
+                              currency={currency}
+                              size="xs"
+                              bold
+                              tone={kindAmountTone}
+                            />
+                            <span className="w-10 text-right font-mono text-[10px] text-muted-foreground tabular-nums">
+                              {(stats && stats.total > 0
+                                ? (subBreakdown.directAmount / stats.total) * 100
+                                : 0
+                              ).toFixed(1)}
+                              %
+                            </span>
+                            {onDirectOnlyChange ? (
+                              <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+                            ) : null}
+                          </span>
+                        </div>
+                        <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-muted/40">
+                          <div
+                            className="h-full rounded-full bg-muted-foreground/50"
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                stats && stats.total > 0
+                                  ? (subBreakdown.directAmount / stats.total) * 100
+                                  : 0,
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      </li>
+                    ) : null}
+                  </ul>
+                </div>
+              ) : null}
 
               {statsTruncated ? (
                 <div className="border-b border-border/60 bg-amber-500/5 px-6 py-2 text-[11px] text-muted-foreground">
@@ -272,7 +495,7 @@ export function CategoryDetailDialog({
                     <button
                       type="button"
                       className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline"
-                      onClick={() => onJumpToTransactions(category)}
+                      onClick={() => onJumpToTransactions(category, directOnly)}
                     >
                       {t('detail.category.viewAll')}
                       <ArrowRight className="h-3 w-3" />
@@ -607,7 +830,7 @@ function aggregate(transactions: WorkspaceTransaction[], startDay = 1): StatsAgg
   const tagMap = new Map<string, { count: number; amount: number; color: string | null }>()
 
   for (const tx of transactions) {
-    const amt = Math.abs(Number(tx.amount) || 0)
+    const amt = Math.abs(Number(tx.native_amount ?? tx.amount) || 0)
     total += amt
     if (amt > maxAmount) {
       maxAmount = amt

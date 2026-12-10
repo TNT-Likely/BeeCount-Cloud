@@ -14,6 +14,11 @@ from sqlalchemy.orm import Session
 from ...database import get_db
 from ...deps import get_current_user
 from ...models import AttachmentFile, ReadTxProjection, User
+from ._category_hierarchy import (
+    build_category_filter_clause,
+    expand_category_sync_ids,
+    load_owner_hierarchies,
+)
 from ._shared import _READ_SCOPE_DEP, _require_ledger, _to_utc, router
 
 
@@ -65,6 +70,8 @@ def list_gallery_attachments(
     ledger_id: str = Query(min_length=1),
     q: str | None = Query(default=None, max_length=200),
     category_sync_id: str | None = None,
+    include_children: bool = Query(default=True),
+    direct_only: bool = Query(default=False),
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     limit: int = Query(default=40, ge=1, le=100),
@@ -81,7 +88,22 @@ def list_gallery_attachments(
     if date_to is not None:
         query = query.where(refs.c.happened_at < date_to)
     if category_sync_id:
-        query = query.where(refs.c.category_sync_id == category_sync_id)
+        hierarchies = load_owner_hierarchies(db, [ledger.user_id])
+        matched_ids, legacy_pairs = expand_category_sync_ids(
+            hierarchies,
+            [category_sync_id],
+            include_children=include_children,
+            direct_only=direct_only,
+        )
+        query = query.where(
+            build_category_filter_clause(
+                sync_id_col=refs.c.category_sync_id,
+                name_col=refs.c.category_name,
+                kind_col=refs.c.tx_type,
+                matched_sync_ids=matched_ids,
+                legacy_pairs=legacy_pairs,
+            )
+        )
     if q and q.strip():
         pattern = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         query = query.where(or_(*[

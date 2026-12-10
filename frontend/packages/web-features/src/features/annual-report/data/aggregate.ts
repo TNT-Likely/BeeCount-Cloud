@@ -6,6 +6,7 @@
  * (本期不做)。
  */
 import type {
+  AnnualReportCategoryRef,
   AnnualReportData,
   CategoryStat,
   DayStat,
@@ -27,10 +28,12 @@ export type AggregateInput = {
   prevYearTxs: TransactionLite[]
   year: number
   ledger: { id: string; name: string; currency: string }
+  /** 可选分类层级表（Owner 维度）；传入时将二级子分类向上归并到一级父分类统计。 */
+  categories?: AnnualReportCategoryRef[]
 }
 
 export function aggregate(input: AggregateInput): AnnualReportData {
-  const { thisYearTxs, prevYearTxs, year, ledger } = input
+  const { thisYearTxs, prevYearTxs, year, ledger, categories } = input
 
   // 排除 transfer(转账不算收入也不算支出,只是账户间挪)
   const txs = thisYearTxs.filter((t) => t.txType !== 'transfer')
@@ -96,8 +99,8 @@ export function aggregate(input: AggregateInput): AnnualReportData {
       : 1
 
   // ===== 分类 =====
-  const topExpenseCategories = computeTopCategories(txs, 'expense', 5)
-  const topIncomeCategories = computeTopCategories(txs, 'income', 5)
+  const topExpenseCategories = computeTopCategories(txs, 'expense', 5, categories)
+  const topIncomeCategories = computeTopCategories(txs, 'income', 5, categories)
 
   // ===== 时段分布(只统计支出)=====
   const hourBuckets: HourBucket[] = [
@@ -256,16 +259,68 @@ function pctChange(prev: number, curr: number): number {
   return ((curr - prev) / prev) * 100
 }
 
+function buildTopCategoryResolver(
+  categories?: AnnualReportCategoryRef[],
+): (t: TransactionLite) => string {
+  if (!categories || categories.length === 0) {
+    return (t) => (t.categoryName || '').trim() || '未分类'
+  }
+  const byId = new Map<string, AnnualReportCategoryRef>()
+  const byNameKind = new Map<string, AnnualReportCategoryRef>()
+  const byName = new Map<string, AnnualReportCategoryRef[]>()
+  for (const c of categories) {
+    if (c.id) byId.set(c.id, c)
+    const name = (c.name || '').trim()
+    const kind = (c.kind || '').trim()
+    if (name) {
+      if (kind && !byNameKind.has(`${kind}:${name}`)) {
+        byNameKind.set(`${kind}:${name}`, c)
+      }
+      const list = byName.get(name) ?? []
+      list.push(c)
+      byName.set(name, list)
+    }
+  }
+  const parentNameOf = (c: AnnualReportCategoryRef): string => {
+    const psid = (c.parentSyncId || '').trim()
+    if (psid && psid !== c.id) {
+      const parent = byId.get(psid)
+      if (parent && (parent.name || '').trim()) return parent.name.trim()
+    }
+    const pname = (c.parentName || '').trim()
+    if (pname && (c.level === 2 || psid)) return pname
+    return (c.name || '').trim() || '未分类'
+  }
+  return (t) => {
+    let matched: AnnualReportCategoryRef | undefined
+    const cid = (t.categoryId || '').trim()
+    if (cid) matched = byId.get(cid)
+    if (!matched) {
+      const cname = (t.categoryName || '').trim()
+      const ckind = (t.categoryKind || t.txType || '').trim()
+      if (cname && ckind) matched = byNameKind.get(`${ckind}:${cname}`)
+      if (!matched && cname) {
+        const list = byName.get(cname)
+        if (list && list.length === 1) matched = list[0]
+      }
+    }
+    if (matched) return parentNameOf(matched)
+    return (t.categoryName || '').trim() || '未分类'
+  }
+}
+
 function computeTopCategories(
   txs: TransactionLite[],
   kind: 'expense' | 'income',
-  limit: number
+  limit: number,
+  categories?: AnnualReportCategoryRef[],
 ): CategoryStat[] {
   const filtered = txs.filter((t) => t.txType === kind)
   const total = sumBy(filtered, (t) => t.amount)
+  const resolveTopName = buildTopCategoryResolver(categories)
   const map = new Map<string, { total: number; count: number }>()
   for (const t of filtered) {
-    const name = t.categoryName ?? '未分类'
+    const name = resolveTopName(t)
     const cur = map.get(name) ?? { total: 0, count: 0 }
     cur.total += t.amount
     cur.count++

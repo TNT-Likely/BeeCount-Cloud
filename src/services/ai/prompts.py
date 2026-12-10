@@ -98,7 +98,7 @@ _TX_DRAFTS_SCHEMA_ZH = """\
   - `type`: "expense" | "income" | "transfer"
   - `amount`: 数字,绝对值(不带正负号)
   - `happened_at`: ISO 8601 datetime,根据原文/图片日期推断;没日期用 "{{NOW}}"
-  - `category_name`: 从「可用类目」选,选不到用 ""(留给用户在前端选)
+  - `category_name`: 从「可用类目」选最贴切的名称（只填类目名本身，不要带括号或分类类型前缀；能明确归入二级子分类时优先选子分类，只确定大类或无匹配子分类时可直接选一级父分类；完全无法判断时用 ""）
   - `account_name`: 从「可用账户」选,选不到用 "";仅 expense/income 有意义
   - `from_account_name` / `to_account_name`: 仅 transfer 用
   - `note`: ≤15 字商家名 / 商品名 / 简短描述
@@ -127,7 +127,7 @@ Each draft has fields:
   - `type`: "expense" | "income" | "transfer"
   - `amount`: number, absolute value (no signs)
   - `happened_at`: ISO 8601 datetime; infer from source; fallback to "{{NOW}}"
-  - `category_name`: pick from available categories; "" if no match
+  - `category_name`: pick the best matching name from available categories (output only the category name itself without parenthetical notes or kind prefixes; prefer a specific subcategory when clear, or use the top-level parent category when only the broad category applies; "" if no match)
   - `account_name`: pick from available accounts; "" if no match (for expense/income)
   - `from_account_name` / `to_account_name`: only for transfer
   - `note`: ≤15 chars merchant/item/short description
@@ -241,8 +241,47 @@ Output JSON only, no prefix/suffix text.
 """
 
 
-def _format_categories_hint(categories: list[str]) -> str:
-    """把类目列表格式化成 LLM 友好的字符串。空列表返回 "(无,请用户在前端选)"。"""
+def _format_categories_hint(
+    categories: list[str],
+    *,
+    category_hierarchy: dict[str, list[tuple[str, list[str]]]] | None = None,
+    is_zh: bool = True,
+) -> str:
+    """把类目列表格式化成 LLM 友好的字符串。空列表返回 "(none ...)"。"""
+    if category_hierarchy:
+        kind_labels_zh = {"expense": "支出", "income": "收入", "transfer": "转账"}
+        kind_labels_en = {"expense": "Expense", "income": "Income", "transfer": "Transfer"}
+        sections: list[str] = []
+        ordered_kinds = ["expense", "income", "transfer"] + sorted(
+            k for k in category_hierarchy.keys() if k not in {"expense", "income", "transfer"}
+        )
+        for kind in ordered_kinds:
+            entries = category_hierarchy.get(kind) or []
+            if not entries:
+                continue
+            formatted_items: list[str] = []
+            for parent_name, child_names in entries:
+                if not parent_name:
+                    continue
+                if child_names:
+                    if is_zh:
+                        formatted_items.append(f"{parent_name}（子类: {'、'.join(child_names)}）")
+                    else:
+                        formatted_items.append(
+                            f"{parent_name} (subcategories: {', '.join(child_names)})"
+                        )
+                else:
+                    formatted_items.append(parent_name)
+            if not formatted_items:
+                continue
+            if is_zh:
+                label = kind_labels_zh.get(kind, kind)
+                sections.append(f"{label}: {'、'.join(formatted_items)}")
+            else:
+                label = kind_labels_en.get(kind, kind)
+                sections.append(f"{label}: {', '.join(formatted_items)}")
+        if sections:
+            return "；".join(sections) if is_zh else "; ".join(sections)
     if not categories:
         return "(none — leave category_name empty for user to pick)"
     return ", ".join(c for c in categories if c)
@@ -289,6 +328,7 @@ def _format_currency_hint(
 def build_parse_tx_image_messages(
     *,
     categories: list[str],
+    category_hierarchy: dict[str, list[tuple[str, list[str]]]] | None = None,
     accounts: list[tuple[str, str | None]],
     ledger_currency: str = "CNY",
     now: datetime,
@@ -308,7 +348,9 @@ def build_parse_tx_image_messages(
     schema = _TX_DRAFTS_SCHEMA_ZH if is_zh else _TX_DRAFTS_SCHEMA_EN
     prompt = template.format(
         NOW=now.isoformat(timespec="seconds"),
-        CATEGORIES=_format_categories_hint(categories),
+        CATEGORIES=_format_categories_hint(
+            categories, category_hierarchy=category_hierarchy, is_zh=is_zh
+        ),
         ACCOUNTS=_format_accounts_hint(accounts, ledger_currency),
         CURRENCY_HINT=_format_currency_hint(accounts, ledger_currency, is_zh=is_zh),
         SCHEMA=schema,
@@ -328,6 +370,7 @@ def build_parse_tx_text_messages(
     *,
     text: str,
     categories: list[str],
+    category_hierarchy: dict[str, list[tuple[str, list[str]]]] | None = None,
     accounts: list[tuple[str, str | None]],
     ledger_currency: str = "CNY",
     now: datetime,
@@ -340,7 +383,9 @@ def build_parse_tx_text_messages(
     schema = _TX_DRAFTS_SCHEMA_ZH if is_zh else _TX_DRAFTS_SCHEMA_EN
     prompt = template.format(
         NOW=now.isoformat(timespec="seconds"),
-        CATEGORIES=_format_categories_hint(categories),
+        CATEGORIES=_format_categories_hint(
+            categories, category_hierarchy=category_hierarchy, is_zh=is_zh
+        ),
         ACCOUNTS=_format_accounts_hint(accounts, ledger_currency),
         CURRENCY_HINT=_format_currency_hint(accounts, ledger_currency, is_zh=is_zh),
         TEXT=text,

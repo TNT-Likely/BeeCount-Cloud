@@ -101,9 +101,11 @@ async def parse_tx_image(
             detail={"error_code": "AI_NO_VISION_PROVIDER", "message": str(exc)},
         )
 
-    # 3. 取 ledger 上下文(categories + accounts 给 LLM 选)
-    # 「父类有子分类」的父类不喂给 LLM(产品规则:tx 不能直接落到这种父类)
-    cats, accts, ledger_currency = _load_ledger_context(db, ledger_id, current_user.id)
+    # 3. 取 ledger 上下文(categories + hierarchy + accounts 给 LLM 选)
+    # 开放有二级子分类的一级父分类记账：所有一级父分类和二级子分类均作为候选提供给 LLM
+    cats, cat_hierarchy, accts, ledger_currency = _load_ledger_context_with_hierarchy(
+        db, ledger_id, current_user.id
+    )
     logger.debug(
         "ai.parse_tx_image ledger_context cats=%d accts=%d base=%s sample_cats=%s",
         len(cats), len(accts), ledger_currency, cats[:10],
@@ -114,6 +116,7 @@ async def parse_tx_image(
     image_data_url = f"data:{mime};base64,{base64.b64encode(image_bytes).decode()}"
     messages = build_parse_tx_image_messages(
         categories=cats,
+        category_hierarchy=cat_hierarchy,
         accounts=accts,
         ledger_currency=ledger_currency,
         now=datetime.now(timezone.utc),
@@ -176,24 +179,65 @@ async def parse_tx_image(
 # ──────────────────────────────────────────────────────────────────────
 
 
-def _load_ledger_context(
+def _build_category_hierarchy_hint(
+    cat_rows: list[UserCategoryProjection],
+) -> dict[str, list[tuple[str, list[str]]]]:
+    """按 kind(expense/income/...) 构建稳定的 (一级分类, [二级子分类...]) 结构。"""
+    from ..read._category_hierarchy import build_owner_hierarchy
+
+    hierarchy = build_owner_hierarchy(cat_rows)
+    grouped: dict[str, list[tuple[str, list[str]]]] = {}
+    attached_child_sync_ids: set[str] = set()
+
+    def _sort_key(row: UserCategoryProjection) -> tuple[int, str]:
+        return (row.sort_order if row.sort_order is not None else 0, (row.name or "").lower())
+
+    roots = [
+        r for r in cat_rows
+        if (r.name or "").strip() and r.sync_id not in hierarchy.parent_by_sync_id
+    ]
+    roots.sort(key=_sort_key)
+
+    for root in roots:
+        kind = (root.kind or "expense").strip() or "expense"
+        children = sorted(
+            [c for c in hierarchy.children_of(root.sync_id) if (c.name or "").strip()],
+            key=_sort_key,
+        )
+        for child in children:
+            attached_child_sync_ids.add(child.sync_id)
+        child_names = [c.name.strip() for c in children]
+        grouped.setdefault(kind, []).append((root.name.strip(), child_names))
+
+    # 兜底未挂在已知根上的历史孤立行
+    for row in sorted(cat_rows, key=_sort_key):
+        if not (row.name or "").strip():
+            continue
+        if row.sync_id in attached_child_sync_ids:
+            continue
+        if row in roots:
+            continue
+        kind = (row.kind or "expense").strip() or "expense"
+        grouped.setdefault(kind, []).append((row.name.strip(), []))
+
+    return grouped
+
+
+def _load_ledger_context_with_hierarchy(
     db: Session, ledger_id: str | None, user_id: str,
-) -> tuple[list[str], list[tuple[str, str | None]], str]:
-    """取当前账本的 category / account / 本位币(给 LLM hint)。
-
-    没传 ledger_id → 跨账本聚合所有用户可见的(让 LLM 至少有现成名字可选);
-    此时本位币取「用户只有一个账本就用它,否则 CNY」—— 草稿的落库账本要等
-    用户在前端选,这里只能给 best-effort 上下文。
-
-    账户返回 `(名称, 币种)`:多币种记账要让 LLM 能选中外币账户(.docs/
-    multi-currency-ai A3)。
-    """
+) -> tuple[
+    list[str],
+    dict[str, list[tuple[str, list[str]]]],
+    list[tuple[str, str | None]],
+    str,
+]:
+    """取当前账本的 category / 层级结构 / account / 本位币(给 LLM hint)。"""
     fallback_currency = "CNY"
     if ledger_id:
         from ...ledger_access import get_accessible_ledger_by_external_id
         accessible = get_accessible_ledger_by_external_id(db, user_id=user_id, ledger_external_id=ledger_id)
         if accessible is None:
-            return [], [], fallback_currency
+            return [], {}, [], fallback_currency
         ledger, _ = accessible
         user_id = ledger.user_id
         ledger_int_ids = [ledger.id]
@@ -208,32 +252,19 @@ def _load_ledger_context(
         )
 
     if not ledger_int_ids:
-        return [], [], ledger_currency
+        return [], {}, [], ledger_currency
 
-    # category 是 user-global,按 user_id 拉(跨 ledger 统一)。
-    cat_rows = db.scalars(
-        select(UserCategoryProjection).where(
-            UserCategoryProjection.user_id == user_id
-        )
-    ).all()
-    # 「有子分类的父类」**不能被选作交易分类**(产品规则跟 mobile 一致 —
-    # 父类是 grouping,要落到具体子类)。所以喂给 LLM 的候选要排除这些。
-    parent_names_with_children: set[str] = set()
-    for c in cat_rows:
-        if c.parent_name:
-            parent_names_with_children.add(c.parent_name)
-
-    selectable_cats: list[str] = []
-    for c in cat_rows:
-        if not c.name:
-            continue
-        if c.parent_name:
-            # 子分类,可选
-            selectable_cats.append(c.name)
-        elif c.name not in parent_names_with_children:
-            # 父分类无子,可选
-            selectable_cats.append(c.name)
-        # else: 父分类有子 → 跳过,LLM 看不到它,只看到具体的子分类
+    # category 是 user-global,按 owner user_id 拉(跨 ledger 统一)。
+    # 开放有二级子分类的一级父分类记账：所有一级父分类和二级子分类均可作为候选。
+    cat_rows = list(
+        db.scalars(
+            select(UserCategoryProjection).where(
+                UserCategoryProjection.user_id == user_id
+            )
+        ).all()
+    )
+    selectable_cats = sorted({c.name.strip() for c in cat_rows if c.name and c.name.strip()})
+    cat_hierarchy = _build_category_hierarchy_hint(cat_rows)
 
     # 账户隐藏(#240):隐藏账户不再作为新交易的记账目标 —— 不喂给 LLM 作候选,
     # 与 mobile 的 AiExtractionContext / 手动选择器口径一致。
@@ -250,7 +281,17 @@ def _load_ledger_context(
         },
         key=lambda pair: pair[0],
     )
-    return sorted(set(selectable_cats)), accts, ledger_currency
+    return selectable_cats, cat_hierarchy, accts, ledger_currency
+
+
+def _load_ledger_context(
+    db: Session, ledger_id: str | None, user_id: str,
+) -> tuple[list[str], list[tuple[str, str | None]], str]:
+    """向后兼容的 3 元组上下文加载器:返回 `(categories, accounts, ledger_currency)`。"""
+    cats, _hierarchy, accts, ledger_currency = _load_ledger_context_with_hierarchy(
+        db, ledger_id, user_id
+    )
+    return cats, accts, ledger_currency
 
 
 _ISO_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")

@@ -12,6 +12,10 @@ from pydantic import BaseModel
 from sqlalchemy import false as sa_false
 
 from ._shared import *  # noqa: F401,F403 — imports + helpers + router
+from ._category_hierarchy import (
+    workspace_category_filter_clause,
+    load_owner_hierarchies,
+)
 from ...models import ExchangeRateCache, UserExchangeRateProjection
 
 # ---------------------------------------------------------------------------
@@ -38,7 +42,9 @@ def list_workspace_transactions(
     q: str | None = Query(default=None),
     tx_sync_id: str | None = Query(default=None, description="按 tx 自身 syncId 精确过滤(用于 admin/integrity 跳到具体交易)"),
     tag_sync_id: str | None = Query(default=None, description="按 tag syncId 精确过滤,不走模糊搜索"),
-    category_sync_id: str | None = Query(default=None, description="按 category syncId 精确过滤"),
+    category_sync_id: str | None = Query(default=None, description="按 category syncId 过滤"),
+    include_children: bool = Query(default=True, description="按一级分类过滤时是否展开二级子分类（默认 true）"),
+    direct_only: bool = Query(default=False, description="仅看直接记在该分类上的交易，不展开子分类"),
     account_sync_id: str | None = Query(default=None, description="按 account syncId 精确过滤(含 from/to)"),
     amount_min: float | None = Query(default=None, description="金额下限(含)。按 abs(amount) 比较以兼容 expense 负值"),
     amount_max: float | None = Query(default=None, description="金额上限(含)"),
@@ -92,7 +98,10 @@ def list_workspace_transactions(
             ReadTxProjection.tag_sync_ids_json.like(f'%"{tag_sync_id}"%')
         )
     if category_sync_id:
-        query = query.where(ReadTxProjection.category_sync_id == category_sync_id)
+        query = query.where(workspace_category_filter_clause(
+            db, ledgers, category_sync_id,
+            include_children=include_children, direct_only=direct_only,
+        ))
     if account_sync_id:
         query = query.where(or_(
             ReadTxProjection.account_sync_id == account_sync_id,
@@ -153,11 +162,20 @@ def list_workspace_transactions(
             actor_user_ids.add(owner_uid)
     user_info_map = _user_info_map(db, actor_user_ids)
 
+    owner_by_ledger = {ledger.id: ledger.user_id for ledger in ledgers}
+    missing_category_owners = {
+        owner_by_ledger[row.ledger_id] for row in rows
+        if row.category_sync_id and (not row.category_name or not row.category_kind)
+    }
+    category_hierarchies = load_owner_hierarchies(db, missing_category_owners)
+
     out_items: list[WorkspaceTransactionOut] = []
     for row in rows:
         led_ext_id, led_name = ledger_meta.get(row.ledger_id, ("", ""))
         change_id = change_id_by_ledger.get(row.ledger_id, 0)
         owner_info = owner_map.get(led_ext_id) or (None, None)
+        hierarchy = category_hierarchies.get(owner_by_ledger[row.ledger_id])
+        category = hierarchy.by_sync_id.get(row.category_sync_id) if hierarchy else None
 
         tag_ids: list[str] = []
         if row.tag_sync_ids_json:
@@ -191,8 +209,8 @@ def list_workspace_transactions(
                 amount=row.amount,
                 happened_at=_to_utc(row.happened_at),
                 note=row.note,
-                category_name=row.category_name,
-                category_kind=row.category_kind,
+                category_name=row.category_name or (category.name if category else None),
+                category_kind=row.category_kind or (category.kind if category else None),
                 account_name=row.account_name,
                 from_account_name=row.from_account_name,
                 to_account_name=row.to_account_name,
@@ -289,6 +307,8 @@ def export_workspace_transactions_csv(
     ),
     tag_sync_id: str | None = Query(default=None),
     category_sync_id: str | None = Query(default=None),
+    include_children: bool = Query(default=True),
+    direct_only: bool = Query(default=False),
     account_sync_id: str | None = Query(default=None),
     amount_min: float | None = Query(default=None),
     amount_max: float | None = Query(default=None),
@@ -315,7 +335,7 @@ def export_workspace_transactions_csv(
     - 字段(11):type,category,subcategory,amount,account,from_account,
       to_account,note,time,tags,attachments
     - subcategory:level=2 时 category 写父类名、subcategory 写当前;level=1 时
-      只写 category。父类名走 LEFT JOIN user_category_projection 拿 parent_name。
+      只写 category。父类名从账本所有者的分类树读取。
     - time:`  YYYY-MM-DD HH:mm:ss  `(前后各 2 空格,App 一致,Excel 列宽好看)
     - 流式 yield_per(500),50k+ 笔 server 内存稳定
     - 文件名:`beecount-<ledger>-<date_from>_<date_to>.csv`,中文走 RFC 5987
@@ -344,25 +364,9 @@ def export_workspace_transactions_csv(
     # v30 多币种:currency_code NULL 的历史行按其账本本位币兜底(导出自包含)
     ledger_currency_by_id = {l.id: (l.currency or "CNY") for l in ledgers}
 
-    # LEFT JOIN UserCategoryProjection 拿 level + parent_name,做 parent/sub 列拆分。
-    # category 是 user-global,按 user_id 而非 ledger_id JOIN。
-    Cat = aliased(UserCategoryProjection)
-
-    query = (
-        select(
-            ReadTxProjection,
-            Cat.level.label("cat_level"),
-            Cat.parent_name.label("cat_parent_name"),
-        )
-        .select_from(ReadTxProjection)
-        .outerjoin(
-            Cat,
-            and_(
-                Cat.user_id == ReadTxProjection.user_id,
-                Cat.sync_id == ReadTxProjection.category_sync_id,
-            ),
-        )
-    )
+    owner_by_ledger = {ledger.id: ledger.user_id for ledger in ledgers}
+    hierarchies = load_owner_hierarchies(db, owner_by_ledger.values())
+    query = select(ReadTxProjection)
 
     if ledger_internal_ids:
         query = query.where(ReadTxProjection.ledger_id.in_(ledger_internal_ids))
@@ -395,7 +399,10 @@ def export_workspace_transactions_csv(
                 ReadTxProjection.tag_sync_ids_json.like(f'%"{tag_sync_id}"%')
             )
         if category_sync_id:
-            query = query.where(ReadTxProjection.category_sync_id == category_sync_id)
+            query = query.where(workspace_category_filter_clause(
+                db, ledgers, category_sync_id,
+                include_children=include_children, direct_only=direct_only,
+            ))
         if account_sync_id:
             query = query.where(or_(
                 ReadTxProjection.account_sync_id == account_sync_id,
@@ -432,26 +439,34 @@ def export_workspace_transactions_csv(
         # BOM 让 Excel 双击中文不乱码
         yield "\ufeff"
         yield ",".join(_csv_field(h) for h in headers) + "\n"
-        for row in db.execute(query).yield_per(500):
-            tx = row[0]  # ReadTxProjection
-            cat_level = row.cat_level
-            cat_parent_name = row.cat_parent_name
+        for tx in db.scalars(query).yield_per(500):
             is_transfer = tx.tx_type == "transfer"
 
             local_dt = _to_utc(tx.happened_at) + tz_delta
             tags_list = _tags_list(tx.tags_csv)
             attachment_names = _attachment_names(tx.attachments_json)
 
-            # 转账无分类;否则按 level 拆 parent/sub
-            if is_transfer:
-                category_col = ""
-                sub_category_col = ""
-            elif cat_level == 2 and cat_parent_name:
-                category_col = cat_parent_name
-                sub_category_col = tx.category_name or ""
-            else:
-                category_col = tx.category_name or ""
-                sub_category_col = ""
+            category_col = ""
+            sub_category_col = ""
+            if not is_transfer:
+                hierarchy = hierarchies.get(owner_by_ledger.get(tx.ledger_id))
+                category, parent = (
+                    hierarchy.resolve_tx_category(
+                        category_sync_id=tx.category_sync_id,
+                        category_name=tx.category_name,
+                        category_kind=tx.category_kind or tx.tx_type,
+                    )
+                    if hierarchy is not None
+                    else (None, None)
+                )
+                name = tx.category_name or (category.name if category else "")
+                parent_name = parent.name if parent else None
+                if not parent_name and category is not None and category.level == 2:
+                    parent_name = category.parent_name
+                if parent_name:
+                    category_col, sub_category_col = parent_name, name
+                else:
+                    category_col = name
 
             type_label = type_labels.get(tx.tx_type or "", tx.tx_type or "")
 
@@ -1003,8 +1018,9 @@ def workspace_analytics(
     income_total = 0.0
     expense_total = 0.0
     series_map: dict[str, dict[str, float]] = {}
-    category_map: dict[str, dict[str, float]] = {}
-    # bucket → category → expense 总额。仅 scope=year anomaly 归因用,其它 scope
+    # (owner, tx_type, group_key) -> aggregated L1 parent bucket with direct + sub_categories
+    category_buckets: dict[tuple[str | None, str, str], dict[str, Any]] = {}
+    # bucket → L1 category name → expense 总额。仅 scope=year anomaly 归因用,其它 scope
     # 也写入(开销可忽略),只在 endpoint 末尾按 scope 决定是否用。
     category_by_bucket: dict[str, dict[str, float]] = {}
     distinct_days_set: set[str] = set()
@@ -1012,12 +1028,18 @@ def workspace_analytics(
     last_tx_at: datetime | None = None
 
     if ledger_internal_ids:
+        ledger_owner_by_id = {l.id: l.user_id for l in ledgers}
+        hierarchies = load_owner_hierarchies(db, set(ledger_owner_by_id.values()))
+
         tx_query = select(
+            ReadTxProjection.ledger_id,
             ReadTxProjection.tx_type,
             # 账本维度折本位币口径(0018):native_amount ?? amount。
             func.coalesce(ReadTxProjection.native_amount, ReadTxProjection.amount),
             ReadTxProjection.happened_at,
+            ReadTxProjection.category_sync_id,
             ReadTxProjection.category_name,
+            ReadTxProjection.category_kind,
         ).where(
             ReadTxProjection.ledger_id.in_(ledger_internal_ids),
             # exclude_from_stats=True 的交易不计入收支统计(D1);该端点所有
@@ -1035,7 +1057,15 @@ def workspace_analytics(
         # 本地 0-8 点记的笔会被算到前一天的 distinct_days,跟日历视图不一致。
         from datetime import timedelta as _td
 
-        for tx_type_val, amount, happened_at_raw, cat_name in db.execute(tx_query).all():
+        for (
+            tx_ledger_id,
+            tx_type_val,
+            amount,
+            happened_at_raw,
+            cat_sync_id,
+            cat_name,
+            cat_kind,
+        ) in db.execute(tx_query).all():
             if happened_at_raw is None:
                 continue
             happened_at = _to_utc(happened_at_raw)
@@ -1057,17 +1087,73 @@ def workspace_analytics(
                 slot["expense"] += amt
             else:
                 continue
-            category = (cat_name or "").strip() or "Uncategorized"
-            category_slot = category_map.setdefault(
-                category, {"income": 0.0, "expense": 0.0, "count": 0.0})
-            category_slot["count"] += 1.0
-            if tx_type_val == "income":
-                category_slot["income"] += amt
-            elif tx_type_val == "expense":
-                category_slot["expense"] += amt
-                # 同步累加 per-bucket category → anomaly 归因输入
+
+            owner_id = ledger_owner_by_id.get(tx_ledger_id)
+            hierarchy = hierarchies.get(owner_id) if owner_id else None
+            resolved_cat, resolved_parent = (
+                hierarchy.resolve_tx_category(
+                    category_sync_id=cat_sync_id,
+                    category_name=cat_name,
+                    category_kind=cat_kind or tx_type_val,
+                )
+                if hierarchy is not None
+                else (None, None)
+            )
+            if resolved_parent is not None and resolved_cat is not None:
+                top_id: str | None = resolved_parent.sync_id
+                top_name = (resolved_parent.name or "").strip() or "Uncategorized"
+                is_child = True
+                child_id: str | None = resolved_cat.sync_id
+                child_name = (resolved_cat.name or "").strip() or "Uncategorized"
+            elif resolved_cat is not None:
+                top_id = resolved_cat.sync_id
+                top_name = (resolved_cat.name or "").strip() or "Uncategorized"
+                is_child = False
+                child_id = None
+                child_name = ""
+            else:
+                top_id = (cat_sync_id or "").strip() or None
+                top_name = (cat_name or "").strip() or "Uncategorized"
+                is_child = False
+                child_id = None
+                child_name = ""
+
+            group_key = (owner_id, tx_type_val, top_id or f"name:{top_name}")
+            cat_bucket = category_buckets.setdefault(
+                group_key,
+                {
+                    "category_id": top_id,
+                    "category_name": top_name,
+                    "total": 0.0,
+                    "tx_count": 0,
+                    "direct_total": 0.0,
+                    "direct_tx_count": 0,
+                    "subs": {},
+                },
+            )
+            cat_bucket["total"] += amt
+            cat_bucket["tx_count"] += 1
+            if is_child:
+                sub_key = child_id or f"name:{child_name}"
+                sub_slot = cat_bucket["subs"].setdefault(
+                    sub_key,
+                    {
+                        "category_id": child_id,
+                        "category_name": child_name,
+                        "total": 0.0,
+                        "tx_count": 0,
+                    },
+                )
+                sub_slot["total"] += amt
+                sub_slot["tx_count"] += 1
+            else:
+                cat_bucket["direct_total"] += amt
+                cat_bucket["direct_tx_count"] += 1
+
+            if tx_type_val == "expense":
+                # 同步累加 per-bucket 一级分类 → anomaly 归因输入
                 bucket_cat = category_by_bucket.setdefault(bucket, {})
-                bucket_cat[category] = bucket_cat.get(category, 0.0) + amt
+                bucket_cat[top_name] = bucket_cat.get(top_name, 0.0) + amt
 
     series = [
         WorkspaceAnalyticsSeriesItemOut(
@@ -1082,15 +1168,31 @@ def workspace_analytics(
     category_ranks: list[WorkspaceAnalyticsCategoryRankOut] = []
     if metric != "balance":
         metric_key = "income" if metric == "income" else "expense"
-        category_ranks = [
-            WorkspaceAnalyticsCategoryRankOut(
-                category_name=category_name,
-                total=float(values[metric_key]),
-                tx_count=int(values["count"]),
+        for (_, bucket_kind, _), values in category_buckets.items():
+            if bucket_kind != metric_key or float(values["total"]) <= 0:
+                continue
+            sub_ranks = [
+                WorkspaceAnalyticsSubCategoryRankOut(
+                    category_id=sub["category_id"],
+                    category_name=sub["category_name"],
+                    total=float(sub["total"]),
+                    tx_count=int(sub["tx_count"]),
+                )
+                for sub in values["subs"].values()
+                if float(sub["total"]) > 0
+            ]
+            sub_ranks.sort(key=lambda row: (-row.total, row.category_name))
+            category_ranks.append(
+                WorkspaceAnalyticsCategoryRankOut(
+                    category_id=values["category_id"],
+                    category_name=values["category_name"],
+                    total=float(values["total"]),
+                    tx_count=int(values["tx_count"]),
+                    direct_total=float(values["direct_total"]),
+                    direct_tx_count=int(values["direct_tx_count"]),
+                    sub_categories=sub_ranks,
+                )
             )
-            for category_name, values in category_map.items()
-            if float(values[metric_key]) > 0
-        ]
         category_ranks.sort(key=lambda row: (-row.total, row.category_name))
 
     # 异常月份归因 — 仅 scope=year 算(month/all 没意义,month 只 1 个 bucket,

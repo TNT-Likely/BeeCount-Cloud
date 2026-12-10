@@ -126,18 +126,57 @@ function LedgerRules({ ledger, ledgerName, currency }: { ledger: string; ledgerN
   function resource(field: 'category' | 'account' | 'from_account' | 'to_account') {
     if (!tx || !resources) return null
     const id = `${field}_id` as const
-    const rows = field === 'category' ? resources.categories.filter(r => r.kind === tx.tx_type) : resources.accounts
+    const rawRows = field === 'category' ? resources.categories.filter(r => r.kind === tx.tx_type) : resources.accounts
+    const categoryById = field === 'category'
+      ? new Map(resources.categories.map(c => [c.sync_id, c]))
+      : null
+    const optionItems = field === 'category'
+      ? (() => {
+          const cats = rawRows as typeof resources.categories
+          const parents = cats.filter(c => !c.parent_sync_id && Number(c.level || 1) !== 2)
+          const childrenByParent = new Map<string, typeof cats>()
+          const orphans: typeof cats = []
+          for (const c of cats) {
+            if (c.parent_sync_id && categoryById?.has(c.parent_sync_id)) {
+              const list = childrenByParent.get(c.parent_sync_id) ?? []
+              list.push(c)
+              childrenByParent.set(c.parent_sync_id, list)
+            } else if (c.parent_sync_id || Number(c.level || 1) === 2) {
+              orphans.push(c)
+            }
+          }
+          const ordered: { sync_id: string; label: string; name: string | null }[] = []
+          for (const p of parents) {
+            ordered.push({ sync_id: p.sync_id, label: p.name || p.sync_id, name: p.name })
+            for (const ch of childrenByParent.get(p.sync_id) ?? []) {
+              ordered.push({
+                sync_id: ch.sync_id,
+                label: `${p.name || ''} / ${ch.name || ch.sync_id}`,
+                name: ch.name,
+              })
+            }
+          }
+          for (const o of orphans) {
+            ordered.push({
+              sync_id: o.sync_id,
+              label: o.parent_name ? `${o.parent_name} / ${o.name || o.sync_id}` : (o.name || o.sync_id),
+              name: o.name,
+            })
+          }
+          return ordered
+        })()
+      : rawRows.map(r => ({ sync_id: r.sync_id, label: r.name || r.sync_id, name: r.name }))
     const selectedId = tx[id] || (field === 'from_account' ? tx.account_id : null)
     const selectedName = tx[field] || (field === 'from_account' ? tx.account : null)
-    const value = selectedId || (selectedName && rows.find(r => r.name === selectedName)?.sync_id) || ''
+    const value = selectedId || (selectedName && optionItems.find(r => r.name === selectedName)?.sync_id) || ''
     return <Field title={t(`recurring.${field}`)}><select className={selectClass} value={value}
       required={field === 'from_account' || field === 'to_account'}
       onChange={e => editTx({ [id]: e.target.value || null, [field]: null,
         ...(field === 'from_account' ? { account_id: null, account: null } : {}),
       })}>
       <option value="">—</option>
-      {value && !rows.some(r => r.sync_id === value) && <option value={value}>{selectedName || value}</option>}
-      {rows.map(r => <option key={r.sync_id} value={r.sync_id}>{r.name}</option>)}
+      {value && !optionItems.some(r => r.sync_id === value) && <option value={value}>{selectedName || value}</option>}
+      {optionItems.map(r => <option key={r.sync_id} value={r.sync_id}>{r.label}</option>)}
     </select></Field>
   }
   const errorText = error && <p role="alert" className="text-sm text-destructive">{error}</p>

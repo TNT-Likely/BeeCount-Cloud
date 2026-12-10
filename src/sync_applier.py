@@ -532,20 +532,24 @@ def merge_with_existing_user(
     # Old mobile clients may move a child using only parentName. Preserve the
     # existing ID for omissions/stale unresolved names, but honor an explicit
     # name that uniquely resolves to another root owned by this same user.
-    if entity_type == "category" and "parentSyncId" not in payload and "parentName" in payload:
-        parent_name = str(payload.get("parentName") or "").strip()
-        if parent_name:
-            parents = db.scalars(select(UserCategoryProjection.sync_id).where(
-                UserCategoryProjection.user_id == user_id,
-                UserCategoryProjection.name == parent_name,
-                UserCategoryProjection.kind == merged.get("kind"),
-                func.coalesce(UserCategoryProjection.level, 1) == 1,
-                UserCategoryProjection.sync_id != sync_id,
-            )).all()
-            if len(parents) == 1:
-                merged["parentSyncId"] = parents[0]
-        elif payload.get("parentName") is not None and merged.get("level") == 1:
+    if entity_type == "category":
+        if merged.get("level") == 1:
             merged["parentSyncId"] = ""
+            merged["parentName"] = ""
+        elif "parentSyncId" not in payload and "parentName" in payload:
+            parent_name = str(payload.get("parentName") or "").strip()
+            if parent_name:
+                parents = db.scalars(select(UserCategoryProjection.sync_id).where(
+                    UserCategoryProjection.user_id == user_id,
+                    UserCategoryProjection.name == parent_name,
+                    UserCategoryProjection.kind == merged.get("kind"),
+                    func.coalesce(UserCategoryProjection.level, 1) == 1,
+                    UserCategoryProjection.sync_id != sync_id,
+                )).all()
+                if len(parents) == 1:
+                    merged["parentSyncId"] = parents[0]
+            elif payload.get("parentName") is not None and merged.get("level") == 1:
+                merged["parentSyncId"] = ""
     return merged
 
 
