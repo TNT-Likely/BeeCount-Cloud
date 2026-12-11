@@ -132,6 +132,22 @@ def _dump_appearance_json(value: dict | None) -> str | None:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
+def _patched_appearance(saved_json: str | None, req: UserProfilePatchRequest) -> str | None:
+    if req.appearance is None and req.recording_category_sort is None:
+        return saved_json
+    saved = _parse_appearance_json(saved_json) or {}
+    incoming = req.appearance
+    appearance = dict(saved if incoming is None else incoming)
+    key = "recording_category_sort"
+    if incoming and key in saved:
+        # An older device can send an incomplete or stale appearance snapshot.
+        # Explicitly clearing the whole appearance object still clears it.
+        appearance[key] = saved[key]
+    if req.recording_category_sort is not None:
+        appearance[key] = req.recording_category_sort
+    return _dump_appearance_json(appearance)
+
+
 @router.get("/me", response_model=UserProfileOut)
 def get_my_profile(
     _scopes: set[str] = Depends(_READ_SCOPE_DEP),
@@ -171,6 +187,8 @@ async def patch_my_profile(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> UserProfileOut:
+    # Serialize profile patches per account, also when its profile does not exist yet.
+    db.execute(select(User.id).where(User.id == current_user.id).with_for_update())
     profile = db.scalar(select(UserProfile).where(UserProfile.user_id == current_user.id))
     now = datetime.now(timezone.utc)
     if profile is None:
@@ -179,7 +197,7 @@ async def patch_my_profile(
             display_name=req.display_name,
             income_is_red=req.income_is_red,
             theme_primary_color=req.theme_primary_color,
-            appearance_json=_dump_appearance_json(req.appearance),
+            appearance_json=_patched_appearance(None, req),
             ai_config_json=_dump_appearance_json(req.ai_config),
             primary_currency=(req.primary_currency.upper() if req.primary_currency is not None else None),
             updated_at=now,
@@ -189,15 +207,15 @@ async def patch_my_profile(
         # 只更新显式提供的字段，None 表示不改。这样 mobile 切单项配色时
         # 不会把其它字段清掉；反之亦然。appearance / ai_config 例外:客户端
         # 传 {} 时视为清空（_dump_appearance_json 返回 None），传 dict 时
-        # 整体替换。
+        # 整体替换。分类排序通过独立字段更新。
         if req.display_name is not None:
             profile.display_name = req.display_name
         if req.income_is_red is not None:
             profile.income_is_red = req.income_is_red
         if req.theme_primary_color is not None:
             profile.theme_primary_color = req.theme_primary_color
-        if req.appearance is not None:
-            profile.appearance_json = _dump_appearance_json(req.appearance)
+        if req.appearance is not None or req.recording_category_sort is not None:
+            profile.appearance_json = _patched_appearance(profile.appearance_json, req)
         if req.ai_config is not None:
             profile.ai_config_json = _dump_appearance_json(req.ai_config)
         if req.primary_currency is not None:
