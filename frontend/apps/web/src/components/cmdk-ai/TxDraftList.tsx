@@ -28,7 +28,6 @@ import {
   CurrencySelectorTrigger,
   loadRatesToBase,
   resolveCurrencyFields,
-  groupCategories,
 } from '@beecount/web-features'
 
 import { useAuth } from '../../context/AuthContext'
@@ -629,18 +628,12 @@ function toEditable(
   accounts: WorkspaceAccount[],
   baseCurrency: string,
 ): Editable {
-  // 「有子分类的父类」不能被作为交易分类(产品规则跟 mobile 一致)。如果 LLM 返
-  // 了这种父类名字,我们 lookup 时拒绝命中,categoryId 留空 → 用户在 Picker
-  // 里手动选具体子分类。否则保存的 tx 关联到一个不该被选的父类,projection
-  // 行为虽然 ok 但跟 mobile 行为不一致。
-  const { childrenByParent } = groupCategories(categories)
-  const isSelectableCategory = (c: WorkspaceCategory) => !childrenByParent[c.id]?.length
-
+  // 开放有二级子分类的一级父分类直接记账：所有一级父分类和二级子分类均可匹配。
   const matchCategory = (name: string, kind: 'expense' | 'income' | 'transfer'): WorkspaceCategory | null => {
     if (!name) return null
-    const exact = categories.find((c) => c.name === name && c.kind === kind && isSelectableCategory(c))
+    const exact = categories.find((c) => c.name === name && c.kind === kind)
     if (exact) return exact
-    const anyKind = categories.find((c) => c.name === name && isSelectableCategory(c))
+    const anyKind = categories.find((c) => c.name === name)
     return anyKind || null
   }
   const matchAccount = (name: string): WorkspaceAccount | null => {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 
 import {
+  fetchSharedResources,
   fetchWorkspaceAccounts,
   fetchWorkspaceAnalytics,
   fetchWorkspaceCategories,
@@ -22,6 +23,7 @@ import { useLedgers } from '../../context/LedgersContext'
 import { usePageCache } from '../../context/PageDataCacheContext'
 import { useSyncRefresh } from '../../context/SyncSocketContext'
 import { setAppBadge } from '../../lib/pwa-badge'
+import { sharedCategoryToReadCategory } from '../../lib/shared-ledger-mappers'
 import { dispatchOpenDetailCategory } from '../../lib/txDialogEvents'
 
 /**
@@ -119,10 +121,14 @@ export function OverviewPage() {
       return
     }
     try {
-      const rows = await fetchWorkspaceCategories(token, {
-        ledgerId: activeLedgerId,
-        limit: 500,
-      })
+      const rows = currentLedger?.is_shared
+        ? ((await fetchSharedResources(token, activeLedgerId)).categories.map(
+            sharedCategoryToReadCategory,
+          ) as unknown as WorkspaceCategory[])
+        : await fetchWorkspaceCategories(token, {
+            ledgerId: activeLedgerId,
+            limit: 500,
+          })
       setCategories(rows)
     } catch {
       // 静默降级:Top 卡片点击拿不到 detail 时回退到 jump-to-tx-page,
@@ -131,7 +137,7 @@ export function OverviewPage() {
     }
     // setCategories 是 usePageCache 稳定 setter
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, activeLedgerId])
+  }, [token, activeLedgerId, currentLedger?.is_shared])
 
   const loadBudgets = useCallback(async () => {
     if (!activeLedgerId) {
@@ -248,26 +254,41 @@ export function OverviewPage() {
     void loadCategories()
   })
 
-  // 把 Top 卡片里只有 name 的点击事件反查成 WorkspaceCategory 后弹详情;
+  // 把 Top 卡片的点击事件优先按 category_id 反查成 WorkspaceCategory 后弹详情;
   // 反查不到(分类被删 / name 是 "Uncategorized" / 异步 race)兜底跳交易页。
   const onCategoryClickFromHome = useCallback(
-    (name: string, kind: 'expense' | 'income') => {
+    (
+      name: string,
+      kind: 'expense' | 'income',
+      categoryId?: string | null,
+      directOnly = false,
+    ) => {
       const trimmed = (name || '').trim()
-      if (!trimmed) {
+      const cid = (categoryId || '').trim()
+      if (!trimmed && !cid) {
         navigate(`/app/transactions`)
         return
       }
-      const cat = categories.find(
-        (c) =>
-          (c.name || '').trim().toLowerCase() === trimmed.toLowerCase() &&
-          (c.kind || '').toLowerCase() === kind,
-      )
+      const cat =
+        (cid ? categories.find((c) => c.id === cid) : undefined) ||
+        categories.find(
+          (c) =>
+            (c.name || '').trim().toLowerCase() === trimmed.toLowerCase() &&
+            (c.kind || '').toLowerCase() === kind,
+        )
       if (cat) {
         // 首页 Top 分类卡片 → 默认当前账本,跟 OverviewPage 其它图表口径一致。
-        dispatchOpenDetailCategory(cat, { defaultScope: 'current' })
+        dispatchOpenDetailCategory(cat, { defaultScope: 'current', directOnly })
         return
       }
-      const params = new URLSearchParams({ q: trimmed })
+      const params = new URLSearchParams()
+      if (cid) {
+        params.set('category_sync_id', cid)
+        if (trimmed) params.set('category_name', trimmed)
+        if (directOnly) params.set('direct_only', 'true')
+      } else {
+        params.set('q', trimmed)
+      }
       if (activeLedgerId) params.set('ledger', activeLedgerId)
       navigate(`/app/transactions?${params.toString()}`)
     },

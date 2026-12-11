@@ -28,6 +28,11 @@ from ...models import (
     UserCategoryProjection,
     UserTagProjection,
 )
+from ...routers.read._category_hierarchy import (
+    build_category_filter_clause,
+    expand_category_sync_ids,
+    load_owner_hierarchies,
+)
 from ...routers.read._shared import _is_ledger_deleted
 from ..query_context import date_boundary, decode_cursor, encode_cursor, fingerprint, revision, visible_ledgers
 
@@ -152,6 +157,10 @@ def list_transactions(
     cursor: str | None = None,
     tx_type: str | None = None,
     category_id: str | None = None,
+    category_ids: list[str] | None = None,
+    include_children: bool = True,
+    direct_only: bool = False,
+    include_excluded: bool = True,
     account_id: str | None = None,
     tag_id: str | None = None,
     time_zone: str | None = None,
@@ -161,6 +170,9 @@ def list_transactions(
     LLM 友好参数:
       - date_from / date_to: ISO 日期(YYYY-MM-DD) 或 datetime
       - category / account: 名字(精确匹配,跟 LLM 提取出来的人类可读名对齐)
+      - category_ids: 多个分类 sync_id，匹配任一分类；空列表沿用 category_id
+      - include_children: 按一级分类筛选时是否展开二级子分类（默认 true）
+      - direct_only: 仅看直接记在该分类上的交易（设为 true 时覆盖 include_children）
       - q: 全文模糊搜备注
     """
     with SessionLocal() as db:
@@ -171,6 +183,8 @@ def list_transactions(
         filters = dict(ledger=led.id, user=user.id, date_from=date_from, date_to=date_to,
                        category=category, account=account, min_amount=min_amount,
                        max_amount=max_amount, q=q, tx_type=tx_type, category_id=category_id,
+                       category_ids=category_ids, include_children=include_children,
+                       direct_only=direct_only, include_excluded=include_excluded,
                        account_id=account_id, tag_id=tag_id, time_zone=time_zone)
         signature = fingerprint(filters)
         current_revision = revision(db, [led.id], led.user_id)
@@ -179,12 +193,34 @@ def list_transactions(
                              or continuation.get("revision") != current_revision):
             raise ValueError("CURSOR_INVALIDATED: filters, permissions or data changed; restart the query")
         query = select(ReadTxProjection).where(ReadTxProjection.ledger_id == led.id)
+        if not include_excluded:
+            query = query.where(ReadTxProjection.exclude_from_stats.is_(False))
         if tx_type:
             if tx_type not in {"income", "expense", "transfer"}:
                 raise ValueError("Invalid tx_type")
             query = query.where(ReadTxProjection.tx_type == tx_type)
-        if category_id:
-            query = query.where(ReadTxProjection.category_sync_id == category_id)
+        requested_category_ids = category_ids or ([category_id] if category_id else [])
+        owner_hierarchies = (
+            load_owner_hierarchies(db, [led.user_id])
+            if (requested_category_ids or category)
+            else None
+        )
+        if requested_category_ids:
+            matched_sync_ids, legacy_pairs = expand_category_sync_ids(
+                owner_hierarchies or {},
+                requested_category_ids,
+                include_children=include_children,
+                direct_only=direct_only,
+            )
+            query = query.where(
+                build_category_filter_clause(
+                    sync_id_col=ReadTxProjection.category_sync_id,
+                    name_col=ReadTxProjection.category_name,
+                    kind_col=ReadTxProjection.category_kind,
+                    matched_sync_ids=matched_sync_ids,
+                    legacy_pairs=legacy_pairs,
+                )
+            )
         if account_id:
             query = query.where(or_(ReadTxProjection.account_sync_id == account_id,
                                    ReadTxProjection.from_account_sync_id == account_id,
@@ -197,7 +233,33 @@ def list_transactions(
         if date_to:
             query = query.where(ReadTxProjection.happened_at < date_boundary(date_to, end=True, time_zone=time_zone))
         if category:
-            query = query.where(ReadTxProjection.category_name == category)
+            hierarchy = (owner_hierarchies or {}).get(led.user_id)
+            matched_cats = (
+                [
+                    c for c in (hierarchy.by_name.get(category.strip()) or [])
+                    if not tx_type or c.kind == tx_type
+                ]
+                if hierarchy is not None
+                else []
+            )
+            if matched_cats:
+                matched_sync_ids, legacy_pairs = expand_category_sync_ids(
+                    owner_hierarchies or {},
+                    [c.sync_id for c in matched_cats if c.sync_id],
+                    include_children=include_children,
+                    direct_only=direct_only,
+                )
+                query = query.where(
+                    build_category_filter_clause(
+                        sync_id_col=ReadTxProjection.category_sync_id,
+                        name_col=ReadTxProjection.category_name,
+                        kind_col=ReadTxProjection.category_kind,
+                        matched_sync_ids=matched_sync_ids,
+                        legacy_pairs=legacy_pairs,
+                    )
+                )
+            else:
+                query = query.where(ReadTxProjection.category_name == category)
         if account:
             query = query.where(
                 or_(
@@ -422,7 +484,20 @@ def get_analytics_summary(
                     scope=scope, period=result.range.period,
                     income=summary.income_total, expense=summary.expense_total, balance=summary.balance,
                     transaction_count=summary.transaction_count,
-                    top_categories=[dict(name=row.category_name, total=row.total) for row in result.category_ranks[:10]],
+                    top_categories=[
+                        dict(
+                            category_id=row.category_id,
+                            name=row.category_name,
+                            total=row.total,
+                            tx_count=row.tx_count,
+                            direct_total=row.direct_total,
+                            direct_tx_count=row.direct_tx_count,
+                            sub_categories=[
+                                sub.model_dump(mode="json") for sub in row.sub_categories
+                            ],
+                        )
+                        for row in result.category_ranks[:10]
+                    ],
                     series=[row.model_dump(mode="json") for row in result.series],
                     anomaly_months=[row.model_dump(mode="json") for row in result.anomaly_months],
                     range=result.range.model_dump(mode="json"),

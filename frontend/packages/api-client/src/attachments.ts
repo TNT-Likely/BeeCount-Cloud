@@ -34,11 +34,13 @@ export type GalleryAttachmentPage = {
 }
 
 export function fetchGalleryAttachments(token: string, options: {
-  ledgerId: string; q?: string; categorySyncId?: string; dateFrom?: string; dateTo?: string
-  limit?: number; offset?: number
+  ledgerId: string; q?: string; categorySyncId?: string; includeChildren?: boolean; directOnly?: boolean
+  dateFrom?: string; dateTo?: string; limit?: number; offset?: number
 }): Promise<GalleryAttachmentPage> {
   const query = new URLSearchParams({ ledger_id: options.ledgerId })
   for (const [key, value] of Object.entries({ q: options.q, category_sync_id: options.categorySyncId,
+    include_children: options.includeChildren === false ? 'false' : undefined,
+    direct_only: options.directOnly ? 'true' : undefined,
     date_from: options.dateFrom, date_to: options.dateTo, limit: options.limit, offset: options.offset })) {
     if (value !== undefined && value !== '') query.set(key, String(value))
   }

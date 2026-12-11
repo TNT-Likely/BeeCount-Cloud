@@ -88,6 +88,8 @@ function ManageCategoryCell({
   compact = false,
   interactive,
   onActivate,
+  onDetail,
+  detailLabel,
   onEdit,
   onDelete,
   canManage,
@@ -103,6 +105,8 @@ function ManageCategoryCell({
   compact?: boolean
   interactive: boolean
   onActivate: () => void
+  onDetail?: () => void
+  detailLabel?: string
   onEdit: () => void
   onDelete?: () => void
   canManage: boolean
@@ -130,8 +134,26 @@ function ManageCategoryCell({
         expanded ? 'border-primary/40 bg-primary/5' : 'border-border/50 bg-card/50'
       } ${interactive ? 'cursor-pointer hover:border-primary/40 hover:bg-accent/30' : ''}`}
     >
-      {/* hover 才出现的编辑/删除 —— 绝对定位右上角,不挤占格子布局 */}
+      {/* hover 才出现的详情/编辑/删除 —— 绝对定位右上角,不挤占格子布局 */}
       <div className="absolute right-1 top-1 flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+        {onDetail ? (
+          <button
+            type="button"
+            title={detailLabel}
+            aria-label={detailLabel}
+            onClick={(e) => {
+              e.stopPropagation()
+              onDetail()
+            }}
+            className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-primary"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </button>
+        ) : null}
         <button
           type="button"
           title={editLabel}
@@ -338,12 +360,16 @@ function CategoriesCardBody({
                     const children = childrenOf(parent)
                     const hasChildren = children.length > 0
                     const isExpanded = expandedParentId === parent.id && hasChildren
+                    const directCount = txCountById[parent.id] ?? 0
+                    const familyCount = hasChildren
+                      ? directCount + children.reduce((sum, c) => sum + (txCountById[c.id] ?? 0), 0)
+                      : directCount
                     return (
                       <ManageCategoryCell
                         key={parent.id}
                         category={parent}
                         renderIcon={renderIcon}
-                        count={txCountById[parent.id] ?? 0}
+                        count={familyCount}
                         countUnit={countUnit}
                         hasChildren={hasChildren}
                         expanded={isExpanded}
@@ -355,6 +381,8 @@ function CategoriesCardBody({
                             onRowClick(parent)
                           }
                         }}
+                        onDetail={hasChildren && onRowClick ? () => onRowClick(parent) : undefined}
+                        detailLabel={t('categories.action.viewDetail')}
                         onEdit={() => onEdit(parent)}
                         onDelete={onDelete ? () => onDelete(parent) : undefined}
                         canManage={canManage}
@@ -367,6 +395,23 @@ function CategoriesCardBody({
                 {/* 展开父级的子类:浅色卡片框起来,跟父级网格区分从属关系 */}
                 {expandedInRow && expandedChildren.length > 0 ? (
                   <div className="rounded-xl border border-border/50 bg-muted/30 p-3 ring-1 ring-primary/15">
+                    {onRowClick ? (
+                      <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-border/40 pb-2 text-xs">
+                        <span className="font-medium text-muted-foreground">
+                          {expandedInRow.name}
+                          {(txCountById[expandedInRow.id] ?? 0) > 0
+                            ? ` · ${t('analytics.category.unspecified')} ${txCountById[expandedInRow.id]}${countUnit}`
+                            : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onRowClick(expandedInRow)}
+                          className="text-primary hover:underline"
+                        >
+                          {t('categories.action.viewDetail')}
+                        </button>
+                      </div>
+                    ) : null}
                     <div className={gridClass} style={gridStyle}>
                       {expandedChildren.map((child) => (
                         <ManageCategoryCell
@@ -628,23 +673,17 @@ export function CategoriesPanel({
   const { saving, guard } = useSingleFlight()
 
   // 父分类候选:跟当前编辑/新建的 kind 一致 + 必须是 level=1(顶级) + 排除自
-  // 己(避免自己挂自己当父的死循环)。app 端 createSubCategory 只允许 level=2
-  // 挂 level=1 父,这里同 contract。
-  //
-  // **额外规则**(对齐 app):候选父级必须**自身笔数为 0**。一个 level=1 分类
-  // 一旦有了直接交易就不能再加子分类——交易跟子分类的归属会模糊(原本计入
-  // 父分类的钱,加完子分类应该挂哪个?app 用这个规则强制"先空再分"的卫生),
-  // 跨设备同样适用。
+  // 己(避免自己挂自己当父的死循环)。有二级分类的一级分类已允许直接记账，
+  // 不再要求自身笔数为 0。
   const parentCandidateRows = useMemo(() => {
     const editingId = form.editingId
     return rows.filter((row) => {
       if (row.kind !== form.kind) return false
       if (Number(row.level) !== 1) return false
       if (editingId && row.id === editingId) return false
-      if ((txCountById[row.id] ?? 0) > 0) return false
       return (row.name || '').trim().length > 0
     })
-  }, [rows, form.kind, form.editingId, txCountById])
+  }, [rows, form.kind, form.editingId])
 
   // 当前选中的父级 row(优先稳定 ID) — 用于
   // CategoryPickerDialog 的 selectedId 高亮 + 触发按钮显示图标。

@@ -5,10 +5,14 @@
  * 默认 limit 200),全部读完再聚合。读取失败不返 null,而是 throw,UI 层
  * try / catch 给出错提示。
  */
-import { fetchWorkspaceTransactions, type WorkspaceTransaction } from '@beecount/api-client'
+import {
+  fetchSharedResources,
+  fetchWorkspaceTransactions,
+  type WorkspaceTransaction,
+} from '@beecount/api-client'
 
 import { aggregate } from './aggregate'
-import type { AnnualReportData, TransactionLite } from './types'
+import type { AnnualReportCategoryRef, AnnualReportData, TransactionLite } from './types'
 
 const PAGE_SIZE = 500
 
@@ -23,9 +27,21 @@ export async function fetchAnnualReportData(
   const prevYearFrom = `${year - 1}-01-01T00:00:00.000Z`
   const prevYearTo = `${year}-01-01T00:00:00.000Z`
 
-  const [thisYear, prevYear] = await Promise.all([
+  const [thisYear, prevYear, categories] = await Promise.all([
     fetchAllPaged(token, ledger.id, thisYearFrom, thisYearTo),
     fetchAllPaged(token, ledger.id, prevYearFrom, prevYearTo),
+    fetchSharedResources(token, ledger.id)
+      .then((bundle): AnnualReportCategoryRef[] =>
+        (bundle.categories || []).map((c) => ({
+          id: c.sync_id,
+          name: c.name || '',
+          kind: c.kind,
+          level: c.level,
+          parentSyncId: c.parent_sync_id,
+          parentName: c.parent_name,
+        })),
+      )
+      .catch((): AnnualReportCategoryRef[] => []),
   ])
 
   return aggregate({
@@ -33,6 +49,7 @@ export async function fetchAnnualReportData(
     prevYearTxs: prevYear.filter(isReportTransaction).map(toLite),
     year,
     ledger,
+    categories,
   })
 }
 
@@ -75,9 +92,10 @@ function toLite(
   return {
     id: t.id,
     txType: t.tx_type,
-    amount: t.amount,
+    amount: t.native_amount ?? t.amount,
     happenedAt: t.happened_at,
     note: t.note,
+    categoryId: t.category_id ?? null,
     categoryName: t.category_name,
     categoryKind: t.category_kind,
     accountName: t.account_name,

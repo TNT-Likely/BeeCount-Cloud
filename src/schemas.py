@@ -722,10 +722,21 @@ class WorkspaceAnalyticsSeriesItemOut(BaseModel):
     balance: float
 
 
-class WorkspaceAnalyticsCategoryRankOut(BaseModel):
+class WorkspaceAnalyticsSubCategoryRankOut(BaseModel):
+    category_id: str | None = None
     category_name: str
     total: float
     tx_count: int
+
+
+class WorkspaceAnalyticsCategoryRankOut(BaseModel):
+    category_id: str | None = None
+    category_name: str
+    total: float
+    tx_count: int
+    direct_total: float = 0.0
+    direct_tx_count: int = 0
+    sub_categories: list[WorkspaceAnalyticsSubCategoryRankOut] = Field(default_factory=list)
 
 
 class WorkspaceAnalyticsAnomalyAttributionOut(BaseModel):

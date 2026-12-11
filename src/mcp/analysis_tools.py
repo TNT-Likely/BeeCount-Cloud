@@ -10,6 +10,12 @@ from pydantic import Field
 from sqlalchemy import or_, select
 
 from ..models import ReadTxProjection, User, UserAccountProjection
+from ..routers.read._category_hierarchy import (
+    OwnerCategoryHierarchy,
+    build_category_filter_clause,
+    expand_category_sync_ids,
+    load_owner_hierarchies,
+)
 from .capability_tools import Fields, require_ledger
 from .query_context import date_boundary, revision, zone
 from .tools import read_tools as rt
@@ -20,6 +26,8 @@ class TransactionFilter(Fields):
     date_to: str | None = None
     tx_type: Literal["income", "expense", "transfer"] | None = None
     category_ids: list[str] = Field(default_factory=list, max_length=100)
+    include_children: bool = True
+    direct_only: bool = False
     account_ids: list[str] = Field(default_factory=list, max_length=100)
     tag_ids: list[str] = Field(default_factory=list, max_length=100)
     member_user_ids: list[str] = Field(default_factory=list, max_length=100)
@@ -29,7 +37,13 @@ class TransactionFilter(Fields):
     include_excluded: bool = False
 
 
-def filtered_query(ledger, filters, time_zone):
+def filtered_query(
+    ledger,
+    filters,
+    time_zone,
+    *,
+    hierarchies: dict[str, OwnerCategoryHierarchy] | None = None,
+):
     query = select(ReadTxProjection).where(ReadTxProjection.ledger_id == ledger.id)
     if filters.date_from:
         query = query.where(
@@ -43,7 +57,24 @@ def filtered_query(ledger, filters, time_zone):
     if filters.tx_type:
         query = query.where(ReadTxProjection.tx_type == filters.tx_type)
     if filters.category_ids:
-        query = query.where(ReadTxProjection.category_sync_id.in_(filters.category_ids))
+        if hierarchies is not None:
+            matched_sync_ids, legacy_pairs = expand_category_sync_ids(
+                hierarchies,
+                filters.category_ids,
+                include_children=filters.include_children,
+                direct_only=filters.direct_only,
+            )
+            query = query.where(
+                build_category_filter_clause(
+                    sync_id_col=ReadTxProjection.category_sync_id,
+                    name_col=ReadTxProjection.category_name,
+                    kind_col=ReadTxProjection.category_kind,
+                    matched_sync_ids=matched_sync_ids,
+                    legacy_pairs=legacy_pairs,
+                )
+            )
+        else:
+            query = query.where(ReadTxProjection.category_sync_id.in_(filters.category_ids))
     if filters.account_ids:
         query = query.where(
             or_(
@@ -75,11 +106,12 @@ def analyze_transactions(
     group_by: Literal[
         "none", "day", "week", "month", "category", "account", "tag", "member", "type"
     ] = "month",
+    category_level: Literal["top", "leaf"] = "leaf",
     time_zone: str | None = None,
     comparison: TransactionFilter | None = None,
     top_n: int = 100,
 ) -> dict[str, Any]:
-    """Aggregate matching transactions by local calendar/category/account/tag/member with optional comparison filters and exact drill-down context. Income/expense use ledger settlement currency; transfers are separate and never counted as consumption. Multi-tag groups overlap."""
+    """Aggregate matching transactions by local calendar/category/account/tag/member with optional comparison filters and exact drill-down context. Income/expense use ledger settlement currency; transfers are separate and never counted as consumption. Multi-tag groups overlap. Set category_level='top' with group_by='category' to roll up L2 subcategories into L1 parent categories with direct_total and sub_categories."""
     filters = filters or TransactionFilter()
     if (
         filters.min_amount is not None
@@ -91,6 +123,8 @@ def analyze_transactions(
     with rt.SessionLocal() as db:
         ledger = require_ledger(db, user, ledger_id)
         baseline = revision(db, [ledger.id], ledger.user_id)
+        hierarchies = load_owner_hierarchies(db, [ledger.user_id])
+        owner_hierarchy = hierarchies.get(ledger.user_id)
         account_currencies = dict(
             db.execute(
                 select(UserAccountProjection.sync_id, UserAccountProjection.currency).where(
@@ -100,7 +134,7 @@ def analyze_transactions(
         )
 
         def collect(criteria):
-            query = filtered_query(ledger, criteria, str(tz))
+            query = filtered_query(ledger, criteria, str(tz), hierarchies=hierarchies)
             rows = db.scalars(
                 query.order_by(ReadTxProjection.happened_at, ReadTxProjection.sync_id)
             ).all()
@@ -120,6 +154,7 @@ def analyze_transactions(
                 transfer_by_currency={},
             )
             groups = {}
+            top_sub_maps: dict[str, dict[str, dict[str, Any]]] = {}
             first, last = None, None
             for row in rows:
                 amount = float(
@@ -140,6 +175,8 @@ def analyze_transactions(
                     totals[row.tx_type] += amount
                 local = row.happened_at.replace(tzinfo=timezone.utc).astimezone(tz)
                 first, last = first or local.isoformat(), local.isoformat()
+                resolved_display_name = row.category_name
+                resolved_child: tuple[str, str] | None = None
                 if group_by == "day":
                     keys = [local.strftime("%Y-%m-%d")]
                 elif group_by == "week":
@@ -147,7 +184,23 @@ def analyze_transactions(
                 elif group_by == "month":
                     keys = [local.strftime("%Y-%m")]
                 elif group_by == "category":
-                    keys = [row.category_sync_id or "(uncategorized)"]
+                    if category_level == "top" and owner_hierarchy is not None:
+                        resolved_cat, resolved_parent = owner_hierarchy.resolve_tx_category(
+                            category_sync_id=row.category_sync_id,
+                            category_name=row.category_name,
+                            category_kind=row.category_kind or row.tx_type,
+                        )
+                        if resolved_parent is not None and resolved_cat is not None:
+                            keys = [resolved_parent.sync_id]
+                            resolved_display_name = resolved_parent.name
+                            resolved_child = (resolved_cat.sync_id, resolved_cat.name)
+                        elif resolved_cat is not None:
+                            keys = [resolved_cat.sync_id]
+                            resolved_display_name = resolved_cat.name
+                        else:
+                            keys = [row.category_sync_id or "(uncategorized)"]
+                    else:
+                        keys = [row.category_sync_id or "(uncategorized)"]
                 elif group_by == "account":
                     keys = [row.account_sync_id or row.from_account_sync_id or "(unassigned)"]
                 elif group_by == "tag":
@@ -169,7 +222,16 @@ def analyze_transactions(
                             transfer_by_currency={},
                             transaction_count=0,
                             sample_sync_ids=[],
-                            category_name=row.category_name if group_by == "category" else None,
+                            category_name=resolved_display_name if group_by == "category" else None,
+                            **(
+                                dict(
+                                    direct_income=0.0,
+                                    direct_expense=0.0,
+                                    direct_tx_count=0,
+                                )
+                                if group_by == "category" and category_level == "top"
+                                else {}
+                            ),
                         ),
                     )
                     slot["transaction_count"] += 1
@@ -179,9 +241,36 @@ def analyze_transactions(
                         ].get(transfer_currency, 0) + float(row.amount or 0)
                     if row.tx_type in {"income", "expense", "transfer"}:
                         slot[row.tx_type] += amount
+                    if group_by == "category" and category_level == "top":
+                        if resolved_child is not None:
+                            child_id, child_name = resolved_child
+                            sub_slot = top_sub_maps.setdefault(key, {}).setdefault(
+                                child_id,
+                                dict(
+                                    category_id=child_id,
+                                    category_name=child_name,
+                                    income=0.0,
+                                    expense=0.0,
+                                    transaction_count=0,
+                                ),
+                            )
+                            sub_slot["transaction_count"] += 1
+                            if row.tx_type in {"income", "expense"}:
+                                sub_slot[row.tx_type] += amount
+                        else:
+                            slot["direct_tx_count"] += 1
+                            if row.tx_type == "income":
+                                slot["direct_income"] += amount
+                            elif row.tx_type == "expense":
+                                slot["direct_expense"] += amount
                     if len(slot["sample_sync_ids"]) < 10:
                         slot["sample_sync_ids"].append(row.sync_id)
             totals["balance"] = totals["income"] - totals["expense"]
+            if group_by == "category" and category_level == "top":
+                for key, slot in groups.items():
+                    subs = list(top_sub_maps.get(key, {}).values())
+                    subs.sort(key=lambda s: (-s["expense"], -s["income"], s["category_name"] or ""))
+                    slot["sub_categories"] = subs
             values = list(groups.values())
             if group_by in {"day", "week", "month"}:
                 values.sort(key=lambda item: item["key"])
@@ -217,6 +306,7 @@ def analyze_transactions(
             "filters": filters.model_dump(mode="json"),
             "time_zone": str(tz),
             "group_by": group_by,
+            "category_level": category_level,
             "calculation": dict(
                 amount="native_amount or amount in ledger base currency",
                 transfer="excluded from income/expense; transfer numeric subtotal includes known base-currency amounts only, transfer_by_currency preserves every original amount",
@@ -229,6 +319,11 @@ def analyze_transactions(
                 ledger_id=ledger_id,
                 date_from=filters.date_from,
                 date_to=filters.date_to,
+                tx_type=filters.tx_type,
+                category_ids=filters.category_ids,
+                include_children=filters.include_children,
+                direct_only=filters.direct_only,
+                include_excluded=filters.include_excluded,
                 time_zone=str(tz),
                 revision=baseline,
             ),

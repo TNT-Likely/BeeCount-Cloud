@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { downloadAttachmentThumbnail, fetchGalleryAttachments, fetchWorkspaceCategories, type GalleryAttachment, type GalleryAttachmentPage, type WorkspaceCategory } from '@beecount/api-client'
+import { downloadAttachmentThumbnail, fetchGalleryAttachments, fetchSharedResources, fetchWorkspaceCategories, type GalleryAttachment, type GalleryAttachmentPage, type WorkspaceCategory } from '@beecount/api-client'
 import { Button, Input, Pagination, useLocale, useT } from '@beecount/ui'
 import { CategoryPickerDialog } from '@beecount/web-features'
 import { FileImage, ImageOff, Search, SlidersHorizontal } from 'lucide-react'
@@ -10,6 +10,7 @@ import { useAttachmentCache } from '../../context/AttachmentCacheContext'
 import { useSyncRefresh } from '../../context/SyncSocketContext'
 import { YearMonthPicker } from '../../components/YearMonthPicker'
 import { attachmentDateRange } from '../../lib/attachmentGallery'
+import { sharedCategoryToReadCategory } from '../../lib/shared-ledger-mappers'
 
 function Thumbnail({ item }: { item: GalleryAttachment }) {
   const { token } = useAuth()
@@ -63,9 +64,14 @@ export function AttachmentsPage() {
   useEffect(() => {
     if (!activeLedgerId) return
     let alive = true
-    void fetchWorkspaceCategories(token, { ledgerId: activeLedgerId, limit: 2000 }).then(rows => { if (alive) setCategories(rows) }).catch(() => { if (alive) setCategories([]) })
+    const load = currentLedger?.is_shared
+      ? fetchSharedResources(token, activeLedgerId).then(
+          (bundle) => bundle.categories.map(sharedCategoryToReadCategory) as unknown as WorkspaceCategory[],
+        )
+      : fetchWorkspaceCategories(token, { ledgerId: activeLedgerId, limit: 2000 })
+    void load.then(rows => { if (alive) setCategories(rows) }).catch(() => { if (alive) setCategories([]) })
     return () => { alive = false }
-  }, [activeLedgerId, token, revision])
+  }, [activeLedgerId, currentLedger?.is_shared, token, revision])
   useEffect(() => { ensureLoadedMany(categories.map(c => c.icon_cloud_file_id || '').filter(Boolean)) }, [categories, ensureLoadedMany])
   useEffect(() => {
     if (!activeLedgerId) return

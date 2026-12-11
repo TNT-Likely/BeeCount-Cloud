@@ -328,9 +328,16 @@ export function TransactionsPanel({
     if (row.color && !tagColorByName.has(key)) tagColorByName.set(key, row.color)
   }
 
-  // 当前选中的分类 row(按 name + kind 反查),给 CategoryPicker 高亮 + 触发
-  // 按钮显示图标。和 TransactionList 行内渲染保持同源。
+  // 当前选中的分类 row(优先按 category_id 稳定命中，无 id 时按 name + kind 兜底),
+  // 给 CategoryPicker 高亮 + 触发按钮显示图标。和 TransactionList 行内渲染保持同源。
   const selectedCategoryRow = useMemo<WorkspaceCategory | null>(() => {
+    const cid = (form.category_id || '').trim()
+    if (cid) {
+      const byId = (categories as WorkspaceCategory[]).find(
+        (row) => row.id === cid && row.kind === form.tx_type,
+      )
+      if (byId) return byId
+    }
     const name = (form.category_name || '').trim().toLowerCase()
     if (!name) return null
     return (
@@ -340,7 +347,7 @@ export function TransactionsPanel({
           (row.name || '').trim().toLowerCase() === name,
       ) ?? null
     )
-  }, [categories, form.category_name, form.tx_type])
+  }, [categories, form.category_id, form.category_name, form.tx_type])
 
   const isTransfer = form.tx_type === 'transfer'
   // 非转账允许不选账户（与 mobile 保持一致，tx.accountId 本来就是 nullable）；
@@ -361,6 +368,7 @@ export function TransactionsPanel({
         tx_type: nextType,
         account_name: '',
         currency: '',
+        category_id: '',
         category_name: '',
         category_kind: 'transfer',
         exclude_from_stats: false,
@@ -369,10 +377,12 @@ export function TransactionsPanel({
       return
     }
     const keepCategory = form.category_kind === nextType ? form.category_name : ''
+    const keepCategoryId = form.category_kind === nextType ? (form.category_id || '') : ''
     onFormChange({
       ...form,
       tx_type: nextType,
       category_kind: nextType,
+      category_id: keepCategoryId,
       category_name: keepCategory,
       from_account_name: '',
       to_account_name: '',
@@ -789,6 +799,7 @@ export function TransactionsPanel({
         onSelect={(cat) => {
           onFormChange({
             ...form,
+            category_id: cat.id,
             category_name: cat.name.trim(),
             category_kind: form.tx_type,
           })

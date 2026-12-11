@@ -7,6 +7,7 @@ export type TxForm = {
   amount: string
   happened_at: string
   note: string
+  category_id?: string
   category_name: string
   category_kind: 'expense' | 'income' | 'transfer'
   account_name: string
@@ -103,6 +104,7 @@ export const txDefaults = (): TxForm => ({
   amount: '',
   happened_at: new Date().toISOString(),
   note: '',
+  category_id: '',
   category_name: '',
   category_kind: 'expense',
   account_name: '',

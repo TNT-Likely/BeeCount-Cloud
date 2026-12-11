@@ -493,6 +493,21 @@ async def _do_execute(
             )
 
         # 4. transactions
+        # 建立分类 (name, kind, parent_name) -> syncId 索引，让导入的交易同步带出
+        # category_id（包括直接记在父分类和二级子分类的混合导入场景）。
+        cat_sync_id_exact: dict[tuple[str, str, str], str] = {}
+        cat_sync_id_by_name_kind: dict[tuple[str, str], str] = {}
+        for row in snapshot.get("categories") or []:
+            if not isinstance(row, dict):
+                continue
+            sid = str(row.get("syncId") or "").strip()
+            cname = str(row.get("name") or "").strip()
+            ckind = str(row.get("kind") or "").strip()
+            pname = str(row.get("parentName") or "").strip()
+            if sid and cname and ckind:
+                cat_sync_id_exact[(cname, ckind, pname)] = sid
+                cat_sync_id_by_name_kind.setdefault((cname, ckind), sid)
+
         skipped = 0
         total = len(txs)
         last_progress_emit = 0
@@ -504,7 +519,17 @@ async def _do_execute(
                 skipped += 1
             else:
                 seen_keys.add(dedup_key)
-                tx_payload = _build_tx_payload(tx, auto_tags, actor_payload_base)
+                resolved_cat_id: str | None = None
+                if tx.tx_type != "transfer" and tx.category_name:
+                    ckind = tx.tx_type
+                    pname = (tx.parent_category_name or "").strip()
+                    resolved_cat_id = (
+                        cat_sync_id_exact.get((tx.category_name, ckind, pname))
+                        or cat_sync_id_by_name_kind.get((tx.category_name, ckind))
+                    )
+                tx_payload = _build_tx_payload(
+                    tx, auto_tags, actor_payload_base, category_id=resolved_cat_id
+                )
                 try:
                     snapshot, _ = create_transaction(snapshot, tx_payload)
                 except (KeyError, ValueError, PermissionError) as exc:
@@ -815,7 +840,13 @@ def _collect_new_tags(txs, auto_tags: list[str], existing: set[str]) -> list[str
     return seen
 
 
-def _build_tx_payload(tx, auto_tags: list[str], actor_base: dict) -> dict:
+def _build_tx_payload(
+    tx,
+    auto_tags: list[str],
+    actor_base: dict,
+    *,
+    category_id: str | None = None,
+) -> dict:
     user_tags = list(tx.tag_names)
     merged = user_tags + [t for t in auto_tags if t and t not in user_tags]
     payload = {
@@ -835,6 +866,8 @@ def _build_tx_payload(tx, auto_tags: list[str], actor_base: dict) -> dict:
         "from_account_name": tx.from_account_name,
         "to_account_name": tx.to_account_name,
     }
+    if category_id:
+        payload["category_id"] = category_id
     if merged:
         payload["tags"] = merged
     return payload

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   createCategory,
   createTransaction,
+  fetchSharedResources,
   fetchWorkspaceAccounts,
   fetchWorkspaceCategories,
   fetchWorkspaceTags,
@@ -33,6 +34,7 @@ import { useAttachmentCache } from '../context/AttachmentCacheContext'
 import { useAuth } from '../context/AuthContext'
 import { useLedgers } from '../context/LedgersContext'
 import { localizeError } from '../i18n/errors'
+import { bundleToReadResources } from '../lib/shared-ledger-mappers'
 import { onOpenEditCategory, onOpenEditTx, onOpenNewTx } from '../lib/txDialogEvents'
 
 /**
@@ -115,21 +117,31 @@ export function GlobalEditDialogs() {
       if (!ledgerId) return
       setRefsLoading(true)
       try {
-        const [accts, cats, tagsList] = await Promise.all([
-          fetchWorkspaceAccounts(token, { ledgerId, limit: 500 }),
-          fetchWorkspaceCategories(token, { ledgerId, limit: 500 }),
-          fetchWorkspaceTags(token, { ledgerId, limit: 500 }),
-        ])
-        setEditTxAccounts(accts)
-        setEditTxCategories(cats)
-        setEditTxTags(tagsList)
+        const targetLedger = ledgers.find((l) => l.ledger_id === ledgerId)
+        if (targetLedger?.is_shared) {
+          // 共享账本必须使用账本 Owner 的分类 / 账户 / 标签，避免混入当前 Editor 自己的资源
+          const bundle = await fetchSharedResources(token, ledgerId)
+          const mapped = bundleToReadResources(bundle)
+          setEditTxAccounts(mapped.accounts as unknown as WorkspaceAccount[])
+          setEditTxCategories(mapped.categories as unknown as WorkspaceCategory[])
+          setEditTxTags(mapped.tags as unknown as WorkspaceTag[])
+        } else {
+          const [accts, cats, tagsList] = await Promise.all([
+            fetchWorkspaceAccounts(token, { ledgerId, limit: 500 }),
+            fetchWorkspaceCategories(token, { ledgerId, limit: 500 }),
+            fetchWorkspaceTags(token, { ledgerId, limit: 500 }),
+          ])
+          setEditTxAccounts(accts)
+          setEditTxCategories(cats)
+          setEditTxTags(tagsList)
+        }
       } catch (err) {
         notifyError(err)
       } finally {
         setRefsLoading(false)
       }
     },
-    [token, notifyError],
+    [token, ledgers, notifyError],
   )
 
   // 监听全局 openEditTx 事件 — 任何页 dispatch 都会被这里接住
@@ -150,6 +162,7 @@ export function GlobalEditDialogs() {
         currency: (tx.currency_code || '').toUpperCase(),
         original_currency: (tx.currency_code || '').toUpperCase(),
         note: tx.note || '',
+        category_id: tx.category_id || '',
         category_name: tx.category_name || '',
         category_kind: (tx.category_kind as TxForm['category_kind']) || 'expense',
         account_name: tx.account_name || '',
@@ -271,11 +284,24 @@ export function GlobalEditDialogs() {
       }
     }
 
+    const resolvedCategoryId =
+      editTxForm.tx_type === 'transfer'
+        ? null
+        : (editTxForm.category_id || '').trim() ||
+          editTxCategories.find(
+            (c) =>
+              c.kind === editTxForm.tx_type &&
+              (c.name || '').trim().toLowerCase() ===
+                editTxForm.category_name.trim().toLowerCase(),
+          )?.id ||
+          null
+
     const payload = {
       tx_type: editTxForm.tx_type,
       amount: amountNum,
       happened_at: editTxForm.happened_at,
       note: editTxForm.note.trim() || null,
+      category_id: resolvedCategoryId,
       category_name:
         editTxForm.tx_type === 'transfer'
           ? null
@@ -327,6 +353,9 @@ export function GlobalEditDialogs() {
   }, [
     editTxLedgerId,
     editTxForm,
+    editTxCategories,
+    editTxAccounts,
+    ledgers,
     token,
     retryOnConflict,
     isWriteConflict,
