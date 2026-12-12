@@ -98,6 +98,7 @@ class UserProfilePatchRequest(BaseModel):
     income_is_red: bool | None = None
     theme_primary_color: str | None = None
     appearance: dict | None = None
+    recording_category_sort: Literal["custom", "count", "recent"] | None = None
     ai_config: dict | None = None
     primary_currency: str | None = Field(default=None, pattern=r"^[A-Za-z]{3,8}$")
 
