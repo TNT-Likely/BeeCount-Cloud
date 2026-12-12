@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Plus } from 'lucide-react'
+import { ChevronRight, Plus } from 'lucide-react'
 import { ApiError, changeRecurringRule, fetchRecurringRules, fetchSharedResources, type RecurringRuleList,
   type RecurringRuleRow, type RuleConfig, type SharedResourcesBundle } from '@beecount/api-client'
 import { Button, Dialog, DialogContent, DialogDescription,
   DialogFooter, DialogHeader, DialogTitle, Input, useT } from '@beecount/ui'
+import { TagPickerDialog } from '@beecount/web-features'
 import { RecurringScheduleList } from '../../components/RecurringScheduleList'
 import { useAuth } from '../../context/AuthContext'
 import { useLedgers } from '../../context/LedgersContext'
@@ -46,6 +47,7 @@ function LedgerRules({ ledger, ledgerName, currency }: { ledger: string; ledgerN
   const [resources, setResources] = useState<SharedResourcesBundle>()
   const [draft, setDraft] = useState<Draft>()
   const [preview, setPreview] = useState<string[]>()
+  const [tagDraft, setTagDraft] = useState<string[]>()
   const [deleting, setDeleting] = useState<RecurringRuleRow>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -121,6 +123,25 @@ function LedgerRules({ ledger, ledgerName, currency }: { ledger: string; ledgerN
 
   const config = draft?.rule
   const tx = config?.transaction
+  const tags = (resources?.tags ?? []).flatMap(tag => tag.name?.trim() ? [{
+    id: tag.sync_id, name: tag.name.trim(), color: tag.color, last_change_id: 0,
+  }] : [])
+  const selectedTagNames = tx?.tag_ids
+    ? tags.filter(tag => tx.tag_ids?.includes(tag.id)).map(tag => tag.name)
+    : tx?.tags ?? []
+
+  function confirmTags() {
+    if (tagDraft && list?.tag_ids_supported) {
+      const selected = tagDraft.flatMap(name => {
+        const tag = tags.find(option => option.name === name)
+        return tag ? [tag.id] : []
+      })
+      editTx({ tag_ids: selected, tags: null })
+    } else if (tagDraft) {
+      editTx({ tags: tagDraft, tag_ids: undefined })
+    }
+    setTagDraft(undefined)
+  }
   const startsOn = config ? recurringStartDate(config, draft?.row?.data) : ''
   const effectiveCurrency = tx && resources ? recurringFormCurrency(tx, currency, resources.accounts) : ''
   function resource(field: 'category' | 'account' | 'from_account' | 'to_account') {
@@ -209,6 +230,17 @@ function LedgerRules({ ledger, ledgerName, currency }: { ledger: string; ledgerN
             readOnly={tx.tx_type === 'transfer'} value={tx.tx_type === 'transfer' ? effectiveCurrency : tx.currency ?? effectiveCurrency}
             onChange={e => editTx({currency:e.target.value.toUpperCase(),native_amount:null})}/></Field>
           {tx.tx_type === 'transfer' ? <>{resource('from_account')}{resource('to_account')}</> : <>{resource('category')}{resource('account')}</>}
+          <div className="col-span-2 grid gap-1.5">
+            <span id="recurring-tags-label" className="text-sm font-medium">{t('tags.title')}</span>
+            <button type="button" aria-labelledby="recurring-tags-label recurring-tags-value"
+              aria-haspopup="dialog" className={selectClass + ' flex items-center justify-between gap-2 text-left'}
+              onClick={() => setTagDraft(selectedTagNames)}>
+              <span id="recurring-tags-value" className={selectedTagNames.length ? 'truncate' : 'text-muted-foreground'}>
+                {selectedTagNames.length ? selectedTagNames.join(', ') : t('common.none')}
+              </span>
+              <ChevronRight size={16} className="shrink-0 text-muted-foreground" aria-hidden />
+            </button>
+          </div>
           <Field title={t('recurring.frequency')}><select className={selectClass} value={config.frequency} onChange={e => edit({frequency:e.target.value as RuleConfig['frequency'],day_of_month:null,day_of_week:null,month_of_year:null})}>
             {['daily','weekly','monthly','yearly'].map(k => <option key={k} value={k}>{t(`recurring.${k}`)}</option>)}</select></Field>
           <Field title={t('recurring.interval')}><Input type="number" min={1} max={365} required value={config.interval || ''} onChange={e => edit({interval:Number(e.target.value)})}/></Field>
@@ -229,6 +261,9 @@ function LedgerRules({ ledger, ledgerName, currency }: { ledger: string; ledgerN
           <Button disabled={busy}>{t(preview ? 'common.save' : 'recurring.preview')}</Button></DialogFooter></form>}
       </DialogContent>
     </Dialog>
+    <TagPickerDialog open={!!draft && tagDraft !== undefined}
+      tags={tags} selectedNames={tagDraft ?? []} onChange={setTagDraft}
+      onClearAll={() => setTagDraft([])} onClose={() => setTagDraft(undefined)} onConfirm={confirmTags} />
     <Dialog open={!!deleting} onOpenChange={v => {if (!v && !busy) setDeleting(undefined)}}>
       <DialogContent><DialogTitle>{t('common.delete')} · {deleting?.data.rule.name}</DialogTitle><DialogDescription>{t('recurring.deleteHint')}</DialogDescription>{errorText}
         <DialogFooter><Button variant="ghost" disabled={busy} onClick={() => setDeleting(undefined)}>{t('common.cancel')}</Button>

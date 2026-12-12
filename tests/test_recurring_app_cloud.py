@@ -585,6 +585,60 @@ def test_recurring_execution_adds_the_mcp_tag_only_for_mcp_rules(ledger):
     assert set(mcp_tx["tag_ids"]) == {tag["id"] for tag in read_tools.list_tags(ledger.user)}
 
 
+def test_app_recurring_tag_ids_survive_renames_and_allow_clearing(ledger):
+    mobile = app_session(ledger)
+    tags_path = f"/api/v1/write/ledgers/{ledger.ledger_id}/tags"
+
+    def create_tag(name):
+        response = ledger.client.post(tags_path, headers=ledger.headers, json={"base_change_id": 0, "name": name})
+        assert response.status_code == 200, response.text
+        return response.json()["entity_id"]
+
+    family = create_tag("Family")
+    rent = create_tag("Rent")
+    draft = sample()
+    tx = draft["data"]["transaction"]
+    tx["tag_ids"] = ["unavailable"]
+    submit(ledger, draft, mobile, 422)
+    tx["tag_ids"] = [family, rent, rent]
+    row = submit(ledger, draft, mobile)
+    assert submit(ledger, draft, mobile)["id"] == row["id"]
+    snapshot = ledger.client.get(route(ledger), headers=mobile).json()
+    assert snapshot["tag_ids_supported"]
+    assert snapshot["items"][0]["data"]["rule"]["transaction"]["tag_ids"] == [family, rent, rent]
+
+    response = ledger.client.patch(
+        f"{tags_path}/{family}", json={"base_change_id": 0, "name": "Household"}, headers=ledger.headers
+    )
+    assert response.status_code == 200, response.text
+    (posted,) = run(rules.execute_due_rules(now=datetime(2030, 1, 6, tzinfo=timezone.utc)))
+    (sync_id,) = posted["operation"]["sync_ids"]
+    first_id = sync_id
+    first = read_tools.get_transaction(ledger.user, first_id)
+    assert first["tags"] == "Household,Rent"
+    assert first["tag_ids"] == [family, rent]
+
+    (current,) = ledger.client.get(route(ledger), headers=mobile).json()["items"]
+    update = {
+        **draft,
+        "action": "update",
+        "record_id": row["id"],
+        "expected_revision": current["revision"],
+        "data": {**draft["data"], "transaction": {"amount": 38}},
+    }
+    edited = submit(ledger, update)
+    assert edited["data"]["rule"]["transaction"]["tag_ids"] == [family, rent, rent]
+    submit(ledger, {
+        **update,
+        "expected_revision": edited["revision"],
+        "data": {**draft["data"], "transaction": {"amount": 38, "tag_ids": []}},
+    })
+    (posted,) = run(rules.execute_due_rules(now=datetime(2030, 2, 6, tzinfo=timezone.utc)))
+    (sync_id,) = posted["operation"]["sync_ids"]
+    assert read_tools.get_transaction(ledger.user, sync_id)["tag_ids"] == []
+    assert read_tools.get_transaction(ledger.user, first_id)["tag_ids"] == [family, rent]
+
+
 def test_rule_dates_and_pending_occurrence_keep_the_same_instant_in_a_non_utc_db_session(ledger):
     from zoneinfo import ZoneInfo
 

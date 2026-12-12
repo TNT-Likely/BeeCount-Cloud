@@ -375,6 +375,11 @@ async def change_recurring_rule(
         raise ValueError("Create requires a new rule; other actions require a record_id")
     create_id = None
     fingerprint = None
+    config = None
+    if data is not None:
+        # Legacy clients and in-flight creates retain their original request hash.
+        exclude = {"transaction": {"tag_ids"}} if data.transaction.tag_ids is None else None
+        config = data.model_dump(mode="json", exclude=exclude)
     with wt.SessionLocal() as db:
         ledger = require_ledger(db, user, ledger_id, write=True)
         handoff_key = receipt_id(ledger.id, user.id, client_id) if migration and client_id else None
@@ -398,13 +403,13 @@ async def change_recurring_rule(
                     "HISTORY_CONFLICT: some transactions belong to another recurring rule"
                 )
         previous = None
-        if action == "create" and client_id and data is not None:
+        if action == "create" and client_id and config is not None:
             create_id = str(
                 uuid5(NAMESPACE_URL, f"beecount:recurring:{ledger.id}:{user.id}:{client_id}")
             )
             fingerprint = hashlib.sha256(
                 json.dumps(
-                    [data.model_dump(mode="json"), consumed_through],
+                    [config, consumed_through],
                     sort_keys=True,
                 ).encode()
             ).hexdigest()
@@ -446,7 +451,7 @@ async def change_recurring_rule(
         db.expunge(ledger)
     app_schedule = create_id is not None or bool((previous or {}).get("creation_hash"))
     if action in {"create", "update"}:
-        if data is None:
+        if data is None or config is None:
             raise ValueError("data is required")
         try:
             tz = ZoneInfo(data.time_zone)
@@ -458,17 +463,27 @@ async def change_recurring_rule(
             and date_boundary(data.ends_at, end=True, time_zone=data.time_zone) <= anchor
         ):
             raise ValueError("End must follow start")
-        # Validate the full transaction contract now; occurrence timestamps are supplied by Cloud.
+        transaction = config["transaction"]
+        previous_tx = previous["rule"]["transaction"] if previous else {}
+        previous_ids = previous_tx.get("tag_ids") or []
+        if "tag_ids" not in transaction and transaction.get("tags") is None:
+            if "tag_ids" in previous_tx:
+                transaction["tag_ids"] = previous_tx["tag_ids"]
+        # Validate new dictionary references. Deleted tags on an existing rule
+        # are skipped at execution and do not block edits to other fields.
         body = await prepare_transaction(
-            user, ledger, {**data.transaction.model_dump(), "happened_at": anchor.isoformat()}
+            user, ledger, {**transaction, "happened_at": anchor.isoformat()}, add_mcp_tag=False
         )
+        new_ids = set(transaction.get("tag_ids") or []) - set(previous_ids)
+        if new_ids - set(body.get("tag_ids") or []):
+            raise ValueError("A recurring tag is not available in this ledger")
         if app_schedule:
             check_recurring_accounts(ledger, body)
         payload = dict(
             **(previous or {}),
         )
         payload.update(
-            rule=data.model_dump(mode="json"),
+            rule=config,
             anchor_local=anchor.isoformat(),
             execution_owner="cloud",
             executed_count=(previous or {}).get("executed_count", 0),

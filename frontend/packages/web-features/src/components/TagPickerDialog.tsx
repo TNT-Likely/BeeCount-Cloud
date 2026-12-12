@@ -14,6 +14,7 @@ import { TagSelector } from './TagSelector'
 type TagPickerDialogProps = {
   open: boolean
   onClose: () => void
+  onConfirm?: () => void
   /** 候选标签列表。组件内部再做名字 dedup + 搜索过滤。 */
   tags: readonly (ReadTag | WorkspaceTag)[]
   /** 当前选中的标签名字。 */
@@ -33,6 +34,7 @@ type TagPickerDialogProps = {
 export function TagPickerDialog({
   open,
   onClose,
+  onConfirm = onClose,
   tags,
   selectedNames,
   onChange,
@@ -55,7 +57,7 @@ export function TagPickerDialog({
               {t('tags.button.reset')}
             </Button>
           ) : null}
-          <Button onClick={onClose}>{t('dialog.confirm')}</Button>
+          <Button onClick={onConfirm}>{t('dialog.confirm')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
