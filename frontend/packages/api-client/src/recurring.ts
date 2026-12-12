@@ -4,6 +4,8 @@ export type RecurringTransaction = {
   amount: number
   tx_type: 'expense' | 'income' | 'transfer'
   note?: string | null
+  tags?: string[] | null
+  tag_ids?: string[] | null
   currency?: string | null
   native_amount?: number | null
   category_id?: string | null
@@ -45,6 +47,7 @@ export type RecurringRuleList = {
   time_zone: string
   can_create: boolean
   scheduler_enabled: boolean
+  tag_ids_supported?: boolean
 }
 type RuleChange = {
   action: 'create' | 'update' | 'pause' | 'resume' | 'delete'

@@ -9,7 +9,12 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from ..config import get_settings
-from ..models import ReadTxProjection, UserAccountProjection, UserCategoryProjection
+from ..models import (
+    ReadTxProjection,
+    UserAccountProjection,
+    UserCategoryProjection,
+    UserTagProjection,
+)
 from .attachments import resolve_transaction_attachments
 from .datetime_utils import parse_transaction_datetime
 from .operations import execute_operation, find_operation, save_operation
@@ -54,7 +59,9 @@ def transaction_row(db, user, sync_id, ledger_id=None):
     return rows[0], next(led for led in ledgers if led.id == rows[0].ledger_id)
 
 
-async def prepare_transaction(user, ledger, raw, *, time_zone=None, existing=None, add_mcp_tag=True):
+async def prepare_transaction(
+    user, ledger, raw, *, time_zone=None, existing=None, add_mcp_tag=True
+):
     from .tools import write_tools as wt
 
     partial = existing is not None
@@ -141,7 +148,21 @@ async def prepare_transaction(user, ledger, raw, *, time_zone=None, existing=Non
             body["attachments"] = resolve_transaction_attachments(
                 db, ledger_id=ledger.id, file_ids=raw["attachments"]
             )
-        if not partial or raw.get("tags") is not None:
+        explicit_ids = raw.get("tag_ids")
+        if explicit_ids is not None:
+            current_tags = dict(
+                db.execute(
+                    select(UserTagProjection.sync_id, UserTagProjection.name).where(
+                        UserTagProjection.user_id == ledger.user_id,
+                        UserTagProjection.sync_id.in_(explicit_ids),
+                    )
+                ).all()
+            )
+            ids = [tag_id for tag_id in dict.fromkeys(explicit_ids) if current_tags.get(tag_id)]
+            names = [current_tags[tag_id] for tag_id in ids]
+            body["tag_ids"] = ids
+            body["tags"] = wt._merge_default_tag(names) if not partial and add_mcp_tag else names
+        elif not partial or raw.get("tags") is not None:
             tags = list(raw.get("tags") or [])
             if not partial and add_mcp_tag:
                 tags = wt._merge_default_tag(tags)
@@ -200,7 +221,15 @@ async def create_many(
     if not transactions or len(transactions) > 200:
         raise ValueError("transactions must contain 1..200 entries")
     raw_request = dict(
-        transactions=transactions, ledger_id=ledger_id, time_zone=time_zone, single=single
+        transactions=[
+            {k: v for k, v in item.items() if k != "tag_ids" or v is not None}
+            if isinstance(item, dict)
+            else item
+            for item in transactions
+        ],
+        ledger_id=ledger_id,
+        time_zone=time_zone,
+        single=single,
     )
     key = idempotency_key or str(uuid4())
     if not isinstance(key, str) or not key.strip() or len(key) > 128:
@@ -260,9 +289,16 @@ async def create_many(
                 await wt._ensure_mcp_tag(user, led.external_id)
             # Resolve tag IDs after creating the default tag, before freezing the operation.
             with wt.SessionLocal() as db:
-                for body in normalized:
-                    body["tag_ids"] = wt._lookup_tag_sync_ids(
-                        db, user_id=led.user_id, ledger_id=led.id, names=body.get("tags") or []
+                for body, raw in zip(normalized, transactions, strict=True):
+                    explicit_ids = isinstance(raw, dict) and raw.get("tag_ids") is not None
+                    names = [wt._MCP_DEFAULT_TAG] if explicit_ids else body.get("tags") or []
+                    resolved = wt._lookup_tag_sync_ids(
+                        db, user_id=led.user_id, ledger_id=led.id, names=names
+                    )
+                    body["tag_ids"] = (
+                        list(dict.fromkeys([*body["tag_ids"], *resolved]))
+                        if explicit_ids
+                        else resolved
                     )
         root = f"{get_settings().api_prefix}/write/ledgers/{led.external_id}/transactions"
         if single:

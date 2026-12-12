@@ -26,6 +26,9 @@ class BatchTransactionItem(BaseModel):
     category: str | None = None
     account: str | None = None
     tags: list[str] | None = None
+    tag_ids: list[str] | None = Field(
+        default=None, description="Tag IDs in the ledger owner's dictionary"
+    )
     currency: str | None = None
     category_id: str | None = None
     account_id: str | None = None

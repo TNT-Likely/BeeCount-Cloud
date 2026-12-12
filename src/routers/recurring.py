@@ -89,6 +89,7 @@ def list_rules(
         ],
         can_create=role in WRITABLE_ROLES,
         scheduler_enabled=settings.mcp_recurring_enabled,
+        tag_ids_supported=True,
         time_zone=settings.scheduler_timezone or settings.cloud_timezone or "UTC",
     )
 
