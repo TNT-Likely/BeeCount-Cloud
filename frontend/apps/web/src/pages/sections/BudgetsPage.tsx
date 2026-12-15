@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   createBudget,
@@ -8,6 +8,7 @@ import {
   fetchWorkspaceCategories,
   updateBudget,
   type ReadBudget,
+  type ReadBudgetUsage,
   type WorkspaceCategory,
 } from '@beecount/api-client'
 import { Card, CardContent, CardHeader, CardTitle, useT, useToast } from '@beecount/ui'
@@ -26,6 +27,7 @@ import { usePageCache } from '../../context/PageDataCacheContext'
 import { useSyncRefresh } from '../../context/SyncSocketContext'
 import { localizeError } from '../../i18n/errors'
 import { useLedgerWrite } from '../../app/useLedgerWrite'
+import { budgetCalendarDays, budgetReserveForPeriod, budgetSummary, reserveItems } from '../../lib/budgetReserve'
 
 /**
  * 预算页 —— budgets 按账本取(账本级实体);categories 是 user-global,
@@ -35,6 +37,13 @@ import { useLedgerWrite } from '../../app/useLedgerWrite'
  */
 
 export function BudgetsPage() {
+  const { sessionUserId } = useAuth()
+  const { activeLedgerId } = useLedgers()
+  const preference = `budget:reserve:${sessionUserId}:${activeLedgerId}`
+  return <LedgerBudgets key={preference} preference={preference} />
+}
+
+function LedgerBudgets({ preference }: { preference: string }) {
   const t = useT()
   const toast = useToast()
   const { token } = useAuth()
@@ -49,6 +58,17 @@ export function BudgetsPage() {
     [],
   )
   const [usageById, setUsageById] = useState<Record<string, BudgetUsage | undefined>>({})
+  const [reserveEnabled, setReserveEnabled] = useState(() => {
+    try { return localStorage.getItem(preference) === '1' } catch { return false }
+  })
+  const [reserve, setReserve] = useState<ReadBudgetUsage | null>()
+  const latestRequest = useRef(0)
+  const toggleReserve = (enabled: boolean) => {
+    latestRequest.current++
+    setReserve(undefined)
+    setReserveEnabled(enabled)
+    try { localStorage.setItem(preference, enabled ? '1' : '0') } catch { /* Session only. */ }
+  }
   const [form, setForm] = useState<BudgetForm>(budgetDefaults())
 
   const notifyError = useCallback(
@@ -66,26 +86,31 @@ export function BudgetsPage() {
    * usage 接口失败时清空 — 各进度条显示 0%,不阻塞 budget 列表渲染。
    */
   const refreshUsages = useCallback(
-    async (budgetRows: ReadBudget[], _catRows: WorkspaceCategory[]) => {
+    async (budgetRows: ReadBudget[], request: number) => {
       if (!activeLedgerId || budgetRows.length === 0) {
         setUsageById({})
+        setReserve(undefined)
         return
       }
       try {
-        const resp = await fetchReadBudgetUsage(token, activeLedgerId)
+        const resp = await fetchReadBudgetUsage(token, activeLedgerId, reserveEnabled)
+        if (request !== latestRequest.current) return
         const next: Record<string, BudgetUsage> = {}
         for (const item of resp.items) {
           next[item.budget_id] = { used: item.used }
         }
         setUsageById(next)
+        setReserve(resp)
       } catch (_err) {
-        setUsageById({})
+        if (request !== latestRequest.current) return
+        setReserve(null)
       }
     },
-    [token, activeLedgerId],
+    [token, activeLedgerId, reserveEnabled],
   )
 
   const refresh = useCallback(async () => {
+    const request = ++latestRequest.current
     if (!activeLedgerId) {
       setBudgets([])
       setUsageById({})
@@ -96,10 +121,13 @@ export function BudgetsPage() {
         fetchReadBudgets(token, activeLedgerId),
         fetchWorkspaceCategories(token, {}),
       ])
+      if (request !== latestRequest.current) return
       setBudgets(b)
       setCategories(c)
-      void refreshUsages(b, c)
+      void refreshUsages(b, request)
     } catch (err) {
+      if (request !== latestRequest.current) return
+      setReserve(null)
       notifyError(err)
     }
     // setBudgets / setCategories 来自 usePageCache,引用稳定
@@ -108,6 +136,7 @@ export function BudgetsPage() {
 
   useEffect(() => {
     void refresh()
+    return () => { latestRequest.current++ }
   }, [refresh])
 
   useSyncRefresh(() => {
@@ -126,15 +155,20 @@ export function BudgetsPage() {
     const total = budgets.find((b) => b.type === 'total')
     if (!total) return null
     const startDay = Math.max(1, Math.min(28, currentLedger?.month_start_day ?? 1))
-    const { end } = currentMonthRange(startDay)
     const now = new Date()
-    const msPerDay = 1000 * 60 * 60 * 24
-    const daysRemaining = Math.max(0, Math.ceil((end.getTime() - now.getTime()) / msPerDay))
+    const { start, end } = currentMonthRange(startDay, now)
+    const daysRemaining = budgetCalendarDays(now, end)
     const used = usageById[total.id]?.used ?? 0
-    const remaining = Math.max(0, total.amount - used)
-    const dailyAvailable = daysRemaining > 0 ? remaining / daysRemaining : 0
-    return { daysRemaining, dailyAvailable }
-  }, [budgets, usageById, currentLedger])
+    const amount = budgetReserveForPeriod(reserve, start, end)
+    const last = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 1)
+    const format = (d: Date) => [d.getFullYear(), d.getMonth() + 1, d.getDate()]
+      .map((n) => String(n).padStart(2, '0')).join('/')
+    return {
+      ...budgetSummary(total.amount, used, daysRemaining, reserveEnabled, amount),
+      period: `${format(start)} – ${format(last)}`,
+      items: reserveEnabled ? reserveItems(amount, reserve?.recurring_reserve_items) : null,
+    }
+  }, [budgets, usageById, currentLedger, reserveEnabled, reserve])
 
   const onSubmit = async (): Promise<boolean> => {
     if (!activeLedgerId) {
@@ -222,6 +256,8 @@ export function BudgetsPage() {
             onDelete={onDelete}
             canManage={Boolean(activeLedgerId)}
             totalSummary={totalSummary}
+            reserveEnabled={reserveEnabled}
+            onReserveChange={toggleReserve}
           />
         )}
       </CardContent>
