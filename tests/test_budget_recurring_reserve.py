@@ -180,6 +180,55 @@ def test_detail_in_ledger_calendar_sorted_and_includes_repeated_payments(ledger)
     assert ledger.client.get(url, headers=ledger.headers, params=params).json() == result
 
 
+def test_backlog_keeps_current_period_reserved_until_each_debit_posts(ledger, monkeypatch):
+    class January(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2027, 1, 25, tzinfo=timezone.utc).astimezone(tz)
+
+    create_total_budget(ledger)
+    schedule(ledger, starts_at="2026-12-18", day_of_month=18, transaction={"amount": 100})
+    monkeypatch.setattr(ledgers, "datetime", January)
+    now = January.now(timezone.utc)
+    # December is overdue too. Its posting belongs to the previous period.
+    for expected_date in ("2026-12-18", "2027-01-18"):
+        result = usage(ledger)
+        assert result["items"][0]["used"] == 0
+        assert result["recurring_reserve"] == 100
+        assert [item["due_date"] for item in result["recurring_reserve_items"]] == ["2027-01-18"]
+        posted = run(rule_tools.execute_due_rules(now=now))
+        assert len(posted) == 1 and posted[0]["due"].startswith(expected_date)
+    after = usage(ledger)
+    assert after["items"][0]["used"] == 100
+    assert after["recurring_reserve"] == 0
+    assert after["recurring_reserve_items"] == []
+    assert run(rule_tools.execute_due_rules(now=now)) == []
+
+
+@pytest.mark.parametrize("reason", ["executing", "unpriced"])
+def test_uncertain_rule_never_turns_a_known_subtotal_into_disposable_cash(ledger, reason):
+    create_total_budget(ledger)
+    schedule(ledger, name="Known", starts_at="2026-12-18", day_of_month=18, transaction={"amount": 20})
+    schedule(ledger, name="Pending", starts_at="2026-12-19", day_of_month=19, transaction={"amount": 80})
+    assert usage(ledger)["recurring_reserve"] == 100
+    with ledger.sessions() as db:
+        rows = db.scalars(select(MCPStateRecord).where(MCPStateRecord.kind == "recurring_rule"))
+        row = next(r for r in rows if r.data_json["rule"]["name"] == "Pending")
+        if reason == "executing":
+            row.status = "executing"
+        else:
+            data = row.data_json
+            row.data_json = {
+                **data,
+                "rule": {**data["rule"], "transaction": {"currency": "USD", "amount": 80}},
+            }
+        db.commit()
+    result = usage(ledger)
+    assert result["recurring_reserve"] is None
+    assert result["recurring_reserve_items"] is None
+    assert result["items"] == usage(ledger, reserve=False)["items"]
+
+
 def test_custom_period_counts_only_eligible_unposted_expenses(ledger):
     # [Jan 8, Feb 8) includes Jan 8, 18, 28 and Feb 7. The end date is inclusive.
     schedule(
