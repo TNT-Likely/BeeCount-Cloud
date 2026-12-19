@@ -46,6 +46,7 @@ import {
   computeCurrencySummary,
   computeTypeGroups,
   effectiveRateToBase,
+  formatAmountInput,
   mergeGroupsToBase,
   normalizeBillingDayRule,
   resolveCurrencyFields,
@@ -248,8 +249,14 @@ export function AccountsPage() {
         name: row.name,
         account_type: row.account_type || '',
         currency: row.currency || '',
-        initial_balance: String(
+        // 按币种精度格式化(issue #165):服务端 balance 若带浮点尾差
+        // (如 -7.275957614183426e-12),String() 直出会在「当前余额」输入框
+        // 显示科学计数法;formatAmountInput 定长小数并归一负零。纯数字字符串
+        // 不带千分位,onSave 的 Number() 解析与校验不受影响;
+        // 信用卡取绝对值的分支保持不变。
+        initial_balance: formatAmountInput(
           row.account_type === 'credit_card' ? Math.abs(effectiveBalance) : effectiveBalance,
+          row.currency,
         ),
         credit_balance_state: effectiveBalance > 0 ? 'overpayment' : 'debt',
         note: row.note ?? '',
