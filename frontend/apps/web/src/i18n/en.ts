@@ -1492,6 +1492,8 @@ const en = {
   'categories.error.ledgerRequired': 'Please select a ledger.',
   'categories.error.nameRequired': 'Category name is required.',
   'categories.error.nameDuplicate': 'A category with this name already exists in the same kind.',
+  'categories.nameLimit.hint': 'Up to {max} characters',
+  'categories.error.nameTooLong': 'Category name can be at most {max} characters.',
   'categories.iconType.material': 'Built-in icon',
   'categories.iconType.custom': 'Custom image',
   'categories.iconPicker.title': 'Choose an icon',

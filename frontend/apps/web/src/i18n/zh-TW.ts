@@ -1439,6 +1439,8 @@ const zhTW = {
   'categories.error.ledgerRequired': '請先選擇帳本。',
   'categories.error.nameRequired': '分類名稱不能為空。',
   'categories.error.nameDuplicate': '同類型下已經有同名分類,請換一個。',
+  'categories.nameLimit.hint': '名稱最多 {max} 個字',
+  'categories.error.nameTooLong': '分類名稱最多 {max} 個字。',
   'categories.iconType.material': '內建圖示',
   'categories.iconType.custom': '自訂圖片',
   'categories.iconPicker.title': '選擇圖示',

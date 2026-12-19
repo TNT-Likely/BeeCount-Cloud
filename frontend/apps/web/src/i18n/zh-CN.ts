@@ -1534,6 +1534,8 @@ const zhCN = {
   'categories.error.ledgerRequired': '请先选择账本。',
   'categories.error.nameRequired': '分类名称不能为空。',
   'categories.error.nameDuplicate': '同类型下已经有同名分类,请换一个。',
+  'categories.nameLimit.hint': '名称最多 {max} 个字',
+  'categories.error.nameTooLong': '分类名称最多 {max} 个字。',
   'categories.iconType.material': '内置图标',
   'categories.iconType.custom': '自定义图片',
   'categories.iconPicker.title': '选择图标',

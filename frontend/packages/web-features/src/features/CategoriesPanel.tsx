@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import {
   Button,
@@ -23,6 +23,11 @@ import type { ReadCategory, WorkspaceCategory } from '@beecount/api-client'
 import { CategoryIcon } from '../components/CategoryIcon'
 import { CategoryPickerDialog } from '../components/CategoryPickerDialog'
 import { getIconGroupsByKind, type CategoryIconItem } from '../lib/categoryIconGroups'
+import {
+  CATEGORY_NAME_MAX_LENGTH,
+  categoryNameTooLong,
+  limitCategoryNameInput,
+} from '../lib/categoryNameLimit'
 import { useSingleFlight } from '../lib/singleFlight'
 import type { CategoryForm } from '../forms'
 import { categoryParent, groupCategories } from '../lib/categoryHierarchy'
@@ -672,6 +677,27 @@ export function CategoriesPanel({
   // #450 同款:保存请求返回前的连点会重复创建 —— 单飞守卫 + 按钮禁用。
   const { saving, guard } = useSingleFlight()
 
+  // 名称输入限制的基准值 = 上一次收进上限后的名称。不能用 form.name:输入法合成
+  // 过程中拼音字母会让它临时超长。弹窗每打开一次、换一个分类编辑,都重置成表单
+  // 带进来的名称 —— 存量超长分类的现名本身就超限,limitCategoryNameInput 据此
+  // 只拦「往长里改」,不截断存量内容。
+  const dialogSession = open ? `open:${form.editingId}` : 'closed'
+  const [limitBase, setLimitBase] = useState(() => ({ session: dialogSession, name: form.name }))
+  if (limitBase.session !== dialogSession) {
+    setLimitBase({ session: dialogSession, name: form.name })
+  }
+  const composingRef = useRef(false)
+  useEffect(() => {
+    if (!open) composingRef.current = false
+  }, [open])
+
+  // 正在编辑的分类现名。存量超长分类只改图标 / 父级、名称没变时照常保存 ——
+  // 与服务端 update_category「改名才受上限约束」是同一条规则。
+  const currentName = useMemo(
+    () => (form.editingId ? rows.find((row) => row.id === form.editingId)?.name ?? null : null),
+    [rows, form.editingId]
+  )
+
   // 父分类候选:跟当前编辑/新建的 kind 一致 + 必须是 level=1(顶级) + 排除自
   // 己(避免自己挂自己当父的死循环)。有二级分类的一级分类已允许直接记账，
   // 不再要求自身笔数为 0。
@@ -742,6 +768,10 @@ export function CategoriesPanel({
       setDuplicateError(t('categories.error.nameRequired'))
       return
     }
+    if (categoryNameTooLong(trimmed, currentName)) {
+      setDuplicateError(t('categories.error.nameTooLong', { max: CATEGORY_NAME_MAX_LENGTH }))
+      return
+    }
     if (existingNamesLower.has(trimmed.toLowerCase())) {
       setDuplicateError(t('categories.error.nameDuplicate'))
       return
@@ -761,6 +791,22 @@ export function CategoriesPanel({
     const success = await onSave()
     if (success) {
       setOpen(false)
+    }
+  }
+
+  // 输入时按可见字符收进上限。输入法合成期间(拼音字母)原样放行,合成结束后
+  // 再收口,否则临近上限时候选词会被截掉。
+  const commitNameInput = (raw: string) => {
+    const limited = limitCategoryNameInput(raw, limitBase.name)
+    if (limited.value !== form.name) onFormChange({ ...form, name: limited.value })
+    if (limited.value !== limitBase.name) {
+      setLimitBase({ session: dialogSession, name: limited.value })
+    }
+    if (limited.limited) {
+      setDuplicateError(t('categories.error.nameTooLong', { max: CATEGORY_NAME_MAX_LENGTH }))
+    } else if (limited.value !== form.name && duplicateError) {
+      // 名称真的变了才清掉上一次的提示。
+      setDuplicateError(null)
     }
   }
 
@@ -828,13 +874,29 @@ export function CategoriesPanel({
                 placeholder={t('categories.placeholder.name')}
                 value={form.name}
                 onChange={(e) => {
-                  if (duplicateError) setDuplicateError(null)
-                  onFormChange({ ...form, name: e.target.value })
+                  if (composingRef.current) {
+                    onFormChange({ ...form, name: e.target.value })
+                    return
+                  }
+                  commitNameInput(e.target.value)
+                }}
+                onCompositionStart={() => {
+                  composingRef.current = true
+                }}
+                onCompositionEnd={(e) => {
+                  composingRef.current = false
+                  // Chrome 在合成事件之后还会派发一个 input 事件;它带的是同一个
+                  // 值,再算一遍结果相同,没有副作用。
+                  commitNameInput(e.currentTarget.value)
                 }}
               />
               {duplicateError ? (
                 <p className="text-xs text-destructive">{duplicateError}</p>
-              ) : null}
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  {t('categories.nameLimit.hint', { max: CATEGORY_NAME_MAX_LENGTH })}
+                </p>
+              )}
             </div>
 
             {/* 类型(收/支)。transfer 不在选项里 —— 那是系统种子虚拟分类,用
