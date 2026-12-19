@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Loader2, Tag as TagIcon, Trash2 } from 'lucide-react'
 
 import {
@@ -26,6 +26,9 @@ import {
 import {
   CategoryPickerDialog,
   CurrencySelectorTrigger,
+  TRANSACTION_TIME_MIN_LOCAL,
+  isAfterDatetimeLocal,
+  isoToDatetimeLocal as toLocalInput,
   loadRatesToBase,
   resolveCurrencyFields,
 } from '@beecount/web-features'
@@ -305,6 +308,10 @@ function TxCard({
   const lowConf = draft.confidence === 'low'
   const missingCategory = !isTransfer && !draft.categoryId
   const [catPickerOpen, setCatPickerOpen] = useState(false)
+  // #166:时间控件的可选范围 [2000-01-01, 卡片打开时刻],与单笔编辑弹窗同口径。
+  const [openedAtLocal] = useState(() => toLocalInput(new Date().toISOString()))
+  // 进入时间控件时的值;越界输入被丢弃后回到它(理由同 TransactionsPanel)。
+  const timeEditBaseRef = useRef<string | null>(null)
 
   // v30 多币种:账户候选跟着**这笔的币种**走(与 TransactionsPanel 的
   // 「选非本位币 → 账户下拉按币种过滤」同构)。单币种账本下该过滤是恒真的。
@@ -455,10 +462,28 @@ function TxCard({
       {/* 时间 + 备注 */}
       <div className="mt-2 grid grid-cols-2 gap-2">
         <FieldRow label={t('cmdk.parseTx.time')}>
+          {/* #166:step=1 才能显示 / 修改到秒(LLM 解析出的 happened_at 常带秒,
+              step=60 的控件会把秒抹成 00)。max 只拦选择器,键盘硬输越界在 onChange 里
+              丢弃本次输入、保留原值。 */}
           <Input
             type="datetime-local"
+            step={1}
+            min={TRANSACTION_TIME_MIN_LOCAL}
+            max={openedAtLocal || undefined}
             value={toLocalInput(draft.happenedAtIso)}
-            onChange={(e) => onChange({ happenedAtIso: fromLocalInput(e.target.value) })}
+            onFocus={() => {
+              timeEditBaseRef.current = draft.happenedAtIso
+            }}
+            onChange={(e) => {
+              const next = e.target.value
+              if (isAfterDatetimeLocal(next, openedAtLocal)) {
+                const original = timeEditBaseRef.current ?? draft.happenedAtIso
+                e.target.value = toLocalInput(original)
+                if (original !== draft.happenedAtIso) onChange({ happenedAtIso: original })
+                return
+              }
+              onChange({ happenedAtIso: fromLocalInput(next) })
+            }}
             className="h-8 text-xs"
           />
         </FieldRow>
@@ -680,19 +705,11 @@ function toEditable(
   }
 }
 
-function toLocalInput(iso: string): string {
-  if (!iso) return ''
-  try {
-    const d = new Date(iso)
-    if (isNaN(d.getTime())) return ''
-    const pad = (n: number) => String(n).padStart(2, '0')
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
-  } catch {
-    return ''
-  }
-}
+// 时间回显与单笔编辑弹窗共用 isoToDatetimeLocal(本地时区、精确到秒,#166)。
 
-function fromLocalInput(local: string): string {
+/** datetime-local 的本地字符串 → ISO(秒原样带出)。清空 → '';无法解析的字符串原样
+ *  返回。两处都是现状语义,本次未改。 */
+export function fromLocalInput(local: string): string {
   if (!local) return ''
   try {
     return new Date(local).toISOString()
