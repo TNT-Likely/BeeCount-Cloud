@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from sqlalchemy import false as sa_false
 
+from ...money import round_currency_amount
 from ._shared import *  # noqa: F401,F403 — imports + helpers + router
 
 
@@ -45,7 +46,8 @@ def list_ledgers(
         # 后 ~1ms,偶发 cold miss 50ms 可接受;list_ledgers 本身调用频率低。
         currency = ledger.currency or "CNY"
         ledger_name = _resolve_ledger_name(db, ledger=ledger)
-        tx_count, income_total, expense_total, balance_all, _ = _projection_totals(db, ledger.id)
+        tx_count, income_total, expense_total, balance_all, _ = _projection_totals(
+            db, ledger.id, currency)
         now = datetime.now(timezone.utc)
         member_count = count_ledger_members(db, ledger_id=ledger.id)
         effective_role = role or ("owner" if ledger.user_id == current_user.id else "viewer")
@@ -212,7 +214,8 @@ def get_ledger(
     )
     currency = ledger.currency or "CNY"
     ledger_name = _resolve_ledger_name(db, ledger=ledger)
-    tx_count, income_total, expense_total, balance_all, _ = _projection_totals(db, ledger.id)
+    tx_count, income_total, expense_total, balance_all, _ = _projection_totals(
+        db, ledger.id, currency)
     source_change_id = _get_latest_change_id(db, ledger_id=ledger.id)
     now = datetime.now(timezone.utc)
     # 共享账本 Phase 1:member_count 从 ledger_members 表实时数。is_shared = count > 1。
@@ -608,7 +611,9 @@ def list_budgets_usage(
             ids = [b.category_sync_id, *child_ids]
             base_q = base_q.where(ReadTxProjection.category_sync_id.in_(ids))
 
-        used = float(db.scalar(base_q) or 0.0)
+        # 尾差修整(issue #165):SQLite REAL SUM 直出会有分以下尾差,
+        # 预算用量按账本币种精度舍入后再返回。
+        used = round_currency_amount(float(db.scalar(base_q) or 0.0), ledger.currency)
         items.append(ReadBudgetUsageItemOut(budget_id=b.sync_id, used=abs(used)))
 
     return ReadBudgetUsageOut(items=items)

@@ -41,6 +41,7 @@ from ...models import (
     UserProfile,
     UserTagProjection,
 )
+from ...money import round_currency_amount
 from ...schemas import (
     AnalyticsMetric,
     AnalyticsScope,
@@ -428,7 +429,7 @@ def _to_utc(dt: datetime) -> datetime:
 
 
 def _projection_totals(
-    db: Session, ledger_internal_id: str
+    db: Session, ledger_internal_id: str, currency: str | None = None
 ) -> tuple[int, float, float, float, datetime | None]:
     """从 read_tx_projection 聚合出 (count, income_total, expense_total, latest)。
     SQLite / PostgreSQL 通用:用 SQLAlchemy 的 `case` 做条件 sum。
@@ -443,7 +444,9 @@ def _projection_totals(
 
     返回 (count, income_ex, expense_ex, balance_all, latest):balance_all 是
     **不排除**标记笔的收支差 —— 「余额=钱的位置」必须含标记笔(D5,与 App
-    getLedgerStats 口径一致),否则跨端余额对不上。"""
+    getLedgerStats 口径一致),否则跨端余额对不上。三个金额在返回前按
+    `currency`(账本币种)精度舍入并归一负零(issue #165:SQLite REAL SUM
+    会带分以下尾差,直出到账本卡片/总览会显示科学计数法或 -0.00)。"""
     from sqlalchemy import case as sa_case
     from sqlalchemy import false as sa_false
 
@@ -474,9 +477,9 @@ def _projection_totals(
     tx_count, income_total, expense_total, balance_all, latest_raw = row
     return (
         int(tx_count or 0),
-        float(income_total or 0),
-        float(expense_total or 0),
-        float(balance_all or 0),
+        round_currency_amount(float(income_total or 0), currency),
+        round_currency_amount(float(expense_total or 0), currency),
+        round_currency_amount(float(balance_all or 0), currency),
         _to_utc(latest_raw) if latest_raw else None,
     )
 
@@ -707,6 +710,7 @@ __all__ = [
     '_tags_list',
     '_to_utc',
     '_projection_totals',
+    'round_currency_amount',
     '_bucket_key',
     '_analytics_range',
     '_csv_field',
