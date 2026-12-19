@@ -5,19 +5,18 @@ export function formatAmountCny(value: number | null | undefined): string {
   return `CNY ${value.toFixed(2)}`
 }
 
-// ISO 4217 零小数位币种(issue #165);其余币种(含未知/空)按 2 位处理,
-// 与 mobile format_money 及 Web 既有 toLocaleString(2) 展示口径一致。
-const ZERO_DECIMAL_CURRENCIES = new Set(['JPY', 'KRW', 'VND', 'CLP', 'ISK'])
-
-export function currencyDecimals(currency?: string | null): number {
-  return currency && ZERO_DECIMAL_CURRENCIES.has(currency.toUpperCase()) ? 0 : 2
+// 全仓金额统一按两位小数处理(issue #165),与 mobile format_money 及 Web 既有
+// toLocaleString(2) 展示口径一致;不做 ISO 4217 零小数位币种的特殊映射。
+export function currencyDecimals(_currency?: string | null): number {
+  return 2
 }
 
 /**
  * 金额 → 输入框 / 提交用的纯数字字符串(不带千分位,`Number()` 可直接解析)。
  *
- * - 按币种精度定长小数(CNY 两位 → "0.00"),服务端浮点尾差如
+ * - 所有币种统一按两位小数定长输出("0.00"),服务端浮点尾差如
  *   `-7.275957614183426e-12` 不再以科学计数法直出到「更新账户」弹窗(issue #165);
+ *   零小数位币种(JPY 等)的小数金额同样保留两位,不被改成整数;
  * - 舍入为零的负值(负零 / 负尾差)归一为无符号("-0.00" → "0.00");
  * - null / undefined / 非有限值返回空串,交给 placeholder 与必填校验。
  */

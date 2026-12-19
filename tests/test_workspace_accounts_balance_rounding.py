@@ -1,15 +1,16 @@
-"""Issue #165 —— 读端点金额浮点尾差按币种精度修整。
+"""Issue #165 —— 读端点金额浮点尾差统一按两位小数修整。
 
-list_workspace_accounts 对 SQLite REAL 金额做 4 路分组 SUM + Python float
+list_workspace_accounts 对 SQLite REAL 金额做 4 路 SUM + Python float
 合并((inc - exp) - tf_out + tf_in),两位小数金额不是二进制浮点的精确表示,
 按分计余额为 0 的账户也会带出 ±1e-11 量级尾差,JSON 直出科学计数法,
 Web「更新账户」弹窗原样显示(issue #165)。
 
-修复:输出前按账户/账本币种精度舍入(src/money.py:Decimal 最短表示 +
-ROUND_HALF_UP),舍入为零的值归一为 +0.0。本文件覆盖:
+修复:输出前按两位小数舍入(src/money.py:Decimal 最短表示 +
+ROUND_HALF_UP),舍入为零的值归一为 +0.0。所有币种统一两位小数,与 App /
+Web 现行展示一致。本文件覆盖:
 - 负尾差与正尾差两种形态的 balance → 精确 0.0 且不是负零;
 - 分组小计自身的 SUM 尾差(0.1 + 0.7 → 0.7999999999999999)→ 0.8;
-- 零小数位币种(JPY)按 0 位舍入;
+- 零小数位币种(JPY / KRW)的小数金额不被改成整数,尾差仍按两位小数修整;
 - 三位小数金额在 .xx5 边界按半进位(0.615 → 0.62,锁 ROUND_HALF_UP 选择);
 - 同模式的账本卡片聚合 _projection_totals(/read/ledgers)同样修整。
 """
@@ -218,26 +219,50 @@ def test_workspace_accounts_group_sum_tail_subtotal_rounds():
 
 
 # --------------------------------------------------------------------------- #
-# 零小数位币种(JPY)+ .xx5 边界半进位                                          #
+# .xx5 边界半进位(所有币种统一两位小数)                                      #
 # --------------------------------------------------------------------------- #
 
-def test_workspace_accounts_currency_precision_and_half_up():
-    client, hdr_push, hdr_read = _two_token_client("tail-jpy@t.com")
+def test_workspace_accounts_half_up_at_two_decimals():
+    client, hdr_push, hdr_read = _two_token_client("tail-half@t.com")
     try:
         accs, _ = _seed(
-            client, hdr_push, hdr_read, "lg-jpy",
-            [("acc-jpy", "JPYACC", "JPY", 0.0), ("acc-half", "HALF", "CNY", 0.0)],
-            [
-                _income_tx("tx-jpy-i", 1000.4, "acc-jpy", "JPYACC"),
-                _expense_tx("tx-jpy-e", 0.4, "acc-jpy", "JPYACC"),
-                _income_tx("tx-half-i", 0.615, "acc-half", "HALF"),
-            ],
+            client, hdr_push, hdr_read, "lg-half",
+            [("acc-half", "HALF", "CNY", 0.0)],
+            [_income_tx("tx-half-i", 0.615, "acc-half", "HALF")],
         )
-        # JPY 零小数位:1000.4 → 1000.0,balance 1000.4 - 0.4 = 1000.0
-        assert accs["JPYACC"]["income_total"] == 1000.0
-        assert accs["JPYACC"]["balance"] == 1000.0
         # .xx5 边界:0.615 按十进制半进位 → 0.62(内置 round() 会给 0.61)
         assert accs["HALF"]["balance"] == 0.62
+    finally:
+        app.dependency_overrides.clear()
+
+
+# --------------------------------------------------------------------------- #
+# 零小数位币种(JPY / KRW):小数金额不被改成整数                               #
+# --------------------------------------------------------------------------- #
+
+def test_workspace_accounts_zero_decimal_currency_keeps_fractional_amount():
+    """所有币种统一按两位小数舍入:JPY / KRW 等零小数位币种不做 0 位映射,
+    小数金额原值保留(与 App format_money / Web 两位小数展示一致);分以下
+    尾差仍按两位小数修整。"""
+    client, hdr_push, hdr_read = _two_token_client("tail-zero-decimal@t.com")
+    try:
+        accs, _ = _seed(
+            client, hdr_push, hdr_read, "lg-zero-decimal",
+            [("acc-jpy", "JPYACC", "JPY", 0.0), ("acc-krw", "KRWACC", "KRW", 0.0)],
+            [
+                _income_tx("tx-jpy-i", 100.50, "acc-jpy", "JPYACC"),
+                _income_tx("tx-krw-i1", 1000.4, "acc-krw", "KRWACC"),
+                _income_tx("tx-krw-i2", 0.1, "acc-krw", "KRWACC"),
+                _income_tx("tx-krw-i3", 0.2, "acc-krw", "KRWACC"),
+            ],
+        )
+        # 100.50 日元不被改成 101 / 100
+        assert accs["JPYACC"]["income_total"] == 100.5
+        assert accs["JPYACC"]["balance"] == 100.5
+        # KRW 小计:SQLite SUM 原值 1000.6999999999999,按两位小数落回 1000.7
+        # (既不是 0 位映射的 1001,也不带分以下尾差)
+        assert accs["KRWACC"]["income_total"] == 1000.7
+        assert accs["KRWACC"]["balance"] == 1000.7
     finally:
         app.dependency_overrides.clear()
 

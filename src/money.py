@@ -1,8 +1,8 @@
-"""金额按币种精度舍入的共享工具(issue #165)。
+"""金额舍入的共享工具(issue #165)。
 
 SQLite REAL 金额在分组 SUM 与 Python float 合并后可能带分以下尾差
 (如 ``368.03000000000003``、``-7.275957614183426e-12``),读端点返回前
-统一按币种精度舍入,避免科学计数法 / ``-0.00`` 直出到客户端。
+统一按两位小数舍入,避免科学计数法 / ``-0.00`` 直出到客户端。
 
 为什么用 ``Decimal(str(value))`` + ``ROUND_HALF_UP`` 而不是内置 ``round()``:
 
@@ -15,8 +15,10 @@ SQLite REAL 金额在分组 SUM 与 Python float 合并后可能带分以下尾�
   (``Intl.NumberFormat`` 默认 halfExpand),保证 server 返回值与 Web 端
   ``toLocaleString`` 显示不互相打架。
 
-未知币种 / 零小数位以外的长尾币种回退 2 位 —— 与全仓现有固定两位展示
-(mobile ``format_money``、Web ``toLocaleString``)保持一致。
+所有币种统一按两位小数舍入,不做 ISO 4217 零小数位币种(JPY / KRW 等)的
+特殊映射:App(``format_money``)与 Web(``toFixed(2)`` / ``toLocaleString``)
+的现行展示对所有币种都是两位小数,Cloud 读端点与它们保持同一口径 ——
+零小数位币种的小数金额(如 100.50 日元)原值保留,不被改成整数。
 """
 
 from __future__ import annotations
@@ -24,21 +26,21 @@ from __future__ import annotations
 import math
 from decimal import ROUND_HALF_UP, Decimal
 
-# ISO 4217 零小数位币种(本 App 覆盖范围内常见的);其余币种一律按 2 位处理。
-_ZERO_DECIMAL_CURRENCIES = {"JPY", "KRW", "VND", "CLP", "ISK"}
-
-_DEFAULT_DECIMALS = 2
+# 全仓金额统一的小数位,与 App / Web 现行展示一致。
+_AMOUNT_DECIMALS = 2
 
 
 def currency_decimals(currency: str | None) -> int:
-    """币种金额小数位:零小数位币种返回 0,其余(含未知/空)返回 2。"""
-    if currency and currency.upper() in _ZERO_DECIMAL_CURRENCIES:
-        return 0
-    return _DEFAULT_DECIMALS
+    """金额小数位:所有币种统一返回 2。
+
+    ``currency`` 形参保留(调用点不变),当前不参与判断;如日后需要按币种
+    区分小数位,只改这一处。
+    """
+    return _AMOUNT_DECIMALS
 
 
 def round_currency_amount(value: float, currency: str | None) -> float:
-    """按币种精度舍入金额,舍入为零时归一为 +0.0(去负零)。
+    """按两位小数舍入金额,舍入为零时归一为 +0.0(去负零)。
 
     非有限值(NaN/inf)原样返回,交由上层 schema 校验兜底,不在本函数
     静默改写。
