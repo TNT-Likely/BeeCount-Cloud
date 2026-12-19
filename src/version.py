@@ -33,7 +33,7 @@ _FALLBACK_VERSION = "1.0.0"
 
 # App 兼容版本门槛(产品决策,写死;调整门槛时改这里即可)。
 MIN_APP_VERSION = "4.0.0"
-RECOMMENDED_APP_VERSION = "4.1.0"
+RECOMMENDED_APP_VERSION = "4.2.0"
 
 # 构建期版本文件路径(Dockerfile 写入)。路径固定、不提供 env 覆盖:厂商
 # 编排能改 env,改不到镜像内的文件,这正是本机制的信任根。

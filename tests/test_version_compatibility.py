@@ -161,7 +161,7 @@ def test_load_baked_version_rejects_missing_or_malformed_file(
 
 def test_min_recommended_are_hardcoded_and_ignore_pinned_env(monkeypatch) -> None:
     """MIN/REC 是产品决策常量,任何 env 钉值(钉高 / 钉低)都必须被忽略:
-    恒为 4.0.0 / 4.1.0,且端点上报不受影响。"""
+    端点固定上报本版兼容策略。"""
     client, _ = _make_client()
     try:
         for min_pinned, rec_pinned in (("9.9.9", "1.0.0"), ("1.0.0", "9.9.9")):
@@ -169,11 +169,11 @@ def test_min_recommended_are_hardcoded_and_ignore_pinned_env(monkeypatch) -> Non
             monkeypatch.setenv("RECOMMENDED_APP_VERSION", rec_pinned)
             version_mod._reassign_versions()  # 模拟带钉值 env 的进程启动
             assert version_mod.MIN_APP_VERSION == "4.0.0"
-            assert version_mod.RECOMMENDED_APP_VERSION == "4.1.0"
+            assert version_mod.RECOMMENDED_APP_VERSION == "4.2.0"
 
             body = client.get("/api/v1/version").json()
             assert body["min_app_version"] == "4.0.0"
-            assert body["recommended_app_version"] == "4.1.0"
+            assert body["recommended_app_version"] == "4.2.0"
     finally:
         app.dependency_overrides.clear()
 
@@ -204,7 +204,7 @@ def test_public_version_reports_baked_file_over_pinned_old_env(monkeypatch) -> N
             body = after.json()
             assert body["version"] == "1.11.0"
             assert body["min_app_version"] == "4.0.0"
-            assert body["recommended_app_version"] == "4.1.0"
+            assert body["recommended_app_version"] == "4.2.0"
         finally:
             monkeypatch.undo()
             version_mod._reassign_versions()
@@ -215,15 +215,13 @@ def test_public_version_reports_baked_file_over_pinned_old_env(monkeypatch) -> N
 def test_public_version_exposes_app_compatibility_policy(monkeypatch) -> None:
     client, _ = _make_client()
     try:
-        monkeypatch.setattr(version_mod, "__version__", "1.11.0")
-        monkeypatch.setattr(version_mod, "MIN_APP_VERSION", "4.0.0")
-        monkeypatch.setattr(version_mod, "RECOMMENDED_APP_VERSION", "4.1.0")
+        monkeypatch.setattr(version_mod, "__version__", "1.12.0")
         res = client.get("/api/v1/version")
         assert res.status_code == 200
         body = res.json()
-        assert body["version"] == "1.11.0"
+        assert body["version"] == "1.12.0"
         assert body["min_app_version"] == "4.0.0"
-        assert body["recommended_app_version"] == "4.1.0"
+        assert body["recommended_app_version"] == "4.2.0"
         assert "recurring_rules_v1" in body["capabilities"]
     finally:
         app.dependency_overrides.clear()
