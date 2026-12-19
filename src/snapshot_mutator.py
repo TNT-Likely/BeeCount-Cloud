@@ -6,6 +6,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from .category_names import CATEGORY_NAME_LIMIT_MESSAGE, category_name_too_long
 from .transaction_normalization import normalize_transaction_accounts
 
 logger = logging.getLogger(__name__)
@@ -690,7 +691,12 @@ def update_category(snapshot: dict, category_id: str, payload: dict) -> dict:
         raise ValueError("write validation failed: category with children cannot change kind or parent")
 
     if "name" in payload:
-        category["name"] = _normalize_name(payload.get("name"))
+        new_name = _normalize_name(payload.get("name"))
+        # 上限只约束改名。存量超长分类在名称未变化时照常保存其它字段 ——
+        # 否则这类分类连图标都改不了。请求体解析时拿不到旧名,所以判定放这里。
+        if category_name_too_long(new_name, current_name=old_name):
+            raise ValueError(f"write validation failed: {CATEGORY_NAME_LIMIT_MESSAGE}")
+        category["name"] = new_name
     if "kind" in payload:
         kind = str(payload.get("kind") or "").strip()
         if kind not in {"expense", "income", "transfer"}:

@@ -17,8 +17,9 @@ from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.server import StreamableHTTPASGIApp
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
+from ..category_names import CATEGORY_NAME_MAX_LENGTH
 from ..database import SessionLocal
 from ..models import MCPCallLog, User
 from ..security import SCOPE_MCP_READ, SCOPE_MCP_WRITE
@@ -454,7 +455,15 @@ async def delete_transaction(
 @mcp.tool()
 async def create_category(
     ctx: Context,
-    name: str,
+    # 与 Web 表单 / write 端点同一个上限(去首尾空白后计)。写进签名而不是只在
+    # 函数体里判:FastMCP 用它生成入参 schema,LLM 能提前看到上限;入参也真的
+    # 会被校验。
+    name: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=CATEGORY_NAME_MAX_LENGTH
+        ),
+    ],
     kind: str = "expense",
     parent_name: str | None = None,
     icon: str | None = None,

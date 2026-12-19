@@ -201,6 +201,8 @@ PAT 跟 access token 严格分流:**PAT 只能用在 `/api/v1/mcp`**,所有其�
 | `update_budget` | 改预算金额 | budget_id, amount |
 | `parse_and_create_from_text` | 自然语言记账 | text |
 
+分类名称(`create_category` / `manage_category`)最多 20 个字符(按 Unicode 码点计,首尾空白不计),超长会被拒绝并返回带上限数字的错误;`get_bookkeeping_context` 的 `max_category_name_length` 给出同一上限。编辑既有的超长分类时,只要名称不变,仍可修改图标等其它字段。
+
 ---
 
 

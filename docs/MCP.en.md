@@ -202,6 +202,8 @@ PAT and access tokens are strictly partitioned: **PATs only work against `/api/v
 | `update_budget` | Change budget amount | budget_id, amount |
 | `parse_and_create_from_text` | Natural language → transaction | text |
 
+Category names (`create_category` / `manage_category`) are limited to 20 characters, counted as Unicode code points without leading or trailing whitespace; a longer name is rejected with an error that states the limit. `get_bookkeeping_context` reports the same limit as `max_category_name_length`. An existing longer name may still be edited (icon and other fields) as long as the name is sent unchanged.
+
 ---
 
 ## Receipts and transaction attachments

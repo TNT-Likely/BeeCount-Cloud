@@ -4,6 +4,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from .category_names import CATEGORY_NAME_LIMIT_MESSAGE, category_name_too_long
+
 
 # 6 位 hex，开头必须有 #；字母大小写都接受，validator 会归一化成大写。
 _HEX6_PATTERN = re.compile(r"^#[0-9A-Fa-f]{6}$")
@@ -936,7 +938,9 @@ class WriteBudgetUpdateRequest(WriteBaseRequest):
 
 
 class WriteCategoryCreateRequest(WriteBaseRequest):
-    name: str = Field(min_length=1, max_length=255)
+    # 上限不写成 Field(max_length):那一版按原值计,而名称落库前会 strip。
+    # 这里与改名同一个判定函数(去首尾空白后按码点计),见 category_names。
+    name: str = Field(min_length=1)
     kind: Literal["expense", "income", "transfer"]
     level: int | None = None
     sort_order: int | None = None
@@ -948,8 +952,18 @@ class WriteCategoryCreateRequest(WriteBaseRequest):
     parent_name: str | None = None
     parent_sync_id: str | None = None
 
+    @field_validator("name")
+    @classmethod
+    def _name_within_limit(cls, value: str) -> str:
+        if category_name_too_long(value):
+            raise ValueError(CATEGORY_NAME_LIMIT_MESSAGE)
+        return value
+
 
 class WriteCategoryUpdateRequest(WriteBaseRequest):
+    # 有意保留 255 而不是收紧到 20:存量超长分类在名称未变化时必须还能保存
+    # (只改图标 / 排序 / 父级)。请求体解析时拿不到库里的旧名,所以「改名才
+    # 受上限约束」放在 snapshot_mutator.update_category 里比对旧名后判定。
     name: str | None = Field(default=None, min_length=1, max_length=255)
     kind: Literal["expense", "income", "transfer"] | None = None
     level: int | None = None

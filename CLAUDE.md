@@ -70,6 +70,17 @@
 6. 补 pytest(`tests/test_projection_consistency.py` 已有
    mixed-entities 模板可参考)
 
+### 字段上限(跨端契约)
+
+分类名称上限 20,唯一口径在 `src/category_names.py`(码点计、去首尾空白);
+Web 表单的同一个常量在 `frontend/packages/web-features/src/lib/categoryNameLimit.ts`
+(可见字符计),App 侧在 BeeCount 仓。改数字时三处一起改。
+
+- 只约束「新名字」。存量超长分类在名称未变化时必须还能保存,所以
+  `WriteCategoryUpdateRequest.name` 的 schema 上限保持 255,「改名才受限」在
+  `snapshot_mutator.update_category` 比对旧名后判定 —— 不要收回到 schema 层。
+- 导入(`/import/*`)与 `/sync/push` 不走这层校验,仍按原样落库。
+
 ### 测试
 
 - `pytest tests/` 全过才能合代码
