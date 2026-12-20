@@ -39,6 +39,7 @@ account / category / tag 是 user-global 实体,name 变了之后 ReadTxProjecti
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Callable, Optional
 
 from sqlalchemy import delete as sa_delete, func, select
@@ -57,6 +58,8 @@ from .models import (
 )
 from .services.category_icon import resolve_icon_by_name
 from .time_utils import as_utc
+
+logger = logging.getLogger(__name__)
 
 
 # 哪些 entity_type 可以走单条 change 的 projection 应用(其它 entity
@@ -553,6 +556,95 @@ def merge_with_existing_user(
     return merged
 
 
+class CategoryIntegrityError(ValueError):
+    """分类 upsert payload 不满足完整性约束（issue #126）。str(exc) 即拒绝原因码。"""
+
+
+def validate_category_upsert_payload(
+    db: Session,
+    *,
+    user_id: str,
+    sync_id: str,
+    merged: dict,
+) -> dict:
+    """校验「合并后」的分类 payload 并规范化父级引用（issue #126）。
+
+    此前 push 接收与 apply 两条路径都不做完整性校验：空名称分类、无父级或
+    父级无效的二级分类都会被照单全收并污染 user_category_projection。这里在
+    写入前拒绝：
+
+    - 分类名必填且非空白（``invalid_category_name``）；
+    - 二级分类（level == 2）必须解析到合法父分类（``invalid_category_parent``）：
+      优先 ``parentSyncId``；否则按 ``(parentName, kind, level=1)`` 唯一反查。
+      父分类必须存在、同 kind、level=1；命中后以父分类真实名称规范化
+      ``parentSyncId`` / ``parentName``。
+
+    非法时抛 ``CategoryIntegrityError``（文本即拒绝原因码）。
+    ``merged`` 来自 ``merge_with_existing_user``（camelCase 键 + 旧值补齐）。
+    """
+    name = merged.get("name")
+    if not isinstance(name, str) or not name.strip():
+        # 历史 payload 存在把分类名放在 categoryName 的写法（见
+        # tests/test_workspace_csv_export.py 的 seed）：兼容取用并回写成 name，
+        # 避免这类数据落成空名分类。
+        legacy_name = merged.get("categoryName")
+        if isinstance(legacy_name, str) and legacy_name.strip():
+            name = legacy_name
+        else:
+            raise CategoryIntegrityError("invalid_category_name")
+    out = {**merged, "name": name.strip()}
+
+    level_raw = out.get("level")
+    if level_raw is None or level_raw == "":
+        level = 1
+    else:
+        try:
+            level = int(level_raw)
+        except (TypeError, ValueError):
+            level = 1
+    if level != 2:
+        return out
+
+    kind = out.get("kind")
+    parent_sync_id_raw = out.get("parentSyncId")
+    parent_sync_id = parent_sync_id_raw.strip() if isinstance(parent_sync_id_raw, str) else ""
+    parent_name_raw = out.get("parentName")
+    parent_name = parent_name_raw.strip() if isinstance(parent_name_raw, str) else ""
+
+    parent = None
+    if parent_sync_id:
+        parent = db.scalar(
+            select(UserCategoryProjection).where(
+                UserCategoryProjection.user_id == user_id,
+                UserCategoryProjection.sync_id == parent_sync_id,
+                UserCategoryProjection.kind == kind,
+                func.coalesce(UserCategoryProjection.level, 1) == 1,
+            )
+        )
+    elif parent_name:
+        parents = db.scalars(
+            select(UserCategoryProjection).where(
+                UserCategoryProjection.user_id == user_id,
+                UserCategoryProjection.name == parent_name,
+                UserCategoryProjection.kind == kind,
+                func.coalesce(UserCategoryProjection.level, 1) == 1,
+                UserCategoryProjection.sync_id != sync_id,
+            )
+        ).all()
+        if len(parents) == 1:
+            parent = parents[0]
+        elif len(parents) > 1:
+            # 同名一级分类歧义：上游既有约定是「不猜、也不拒绝」（见
+            # test_ambiguous_legacy_mobile_parent_name_is_not_guessed）——
+            # 保留 parent_name、不解析 parent_sync_id。
+            return out
+
+    if parent is None:
+        raise CategoryIntegrityError("invalid_category_parent")
+
+    return {**out, "parentSyncId": parent.sync_id, "parentName": parent.name}
+
+
 # --------------------------------------------------------------------------- #
 # Top-level entry                                                              #
 # --------------------------------------------------------------------------- #
@@ -679,6 +771,45 @@ def apply_user_change_to_projection(
         return
     payload.setdefault("syncId", sync_id)
 
+    # issue #126：分类 upsert 先 merge + 完整性校验，非法数据直接跳过不落投影
+    # （push 层已做同样校验并拒绝；这里是 apply 侧的兜底，防其它旁路把脏数据
+    # 写进 user_category_projection）。
+    if change.entity_type == "category":
+        merged = merge_with_existing_user(db, "category", user_id, sync_id, payload)
+        try:
+            merged = validate_category_upsert_payload(
+                db, user_id=user_id, sync_id=sync_id, merged=merged,
+            )
+        except CategoryIntegrityError as exc:
+            logger.warning(
+                "sync.apply.skip_invalid_category user=%s sync_id=%s reason=%s "
+                "change_id=%d",
+                user_id, sync_id, exc, change.change_id,
+            )
+            return
+        # rename cascade 必须先于 upsert 当前实体 —— 用的是"旧名" match tx 行。
+        _detect_and_run_rename_cascade_user(
+            db,
+            entity_type=change.entity_type,
+            user_id=user_id,
+            sync_id=sync_id,
+            payload=merged,
+        )
+        # 分类 icon 兜底:老 App(Flutter 3.0 及之前)可能推空 icon 的 category。
+        # 写进 projection 前按分类名字 byName 推一次,跟 alembic 0002 backfill
+        # 对齐,避免 web 端继续看到兜底图。Flutter 3.0.1 做完 write-time
+        # migration 后这段可以退役。
+        icon_val = merged.get("icon") if isinstance(merged, dict) else None
+        if icon_val is None or (isinstance(icon_val, str) and not icon_val.strip()):
+            merged = {**merged, "icon": resolve_icon_by_name(merged.get("name"))}
+        projection.upsert_category(
+            db,
+            user_id=user_id,
+            source_change_id=change.change_id,
+            payload=merged,
+        )
+        return
+
     # rename cascade 必须先于 upsert 当前实体 —— 用的是"旧名" match tx 行。
     _detect_and_run_rename_cascade_user(
         db,
@@ -692,14 +823,6 @@ def apply_user_change_to_projection(
         merged = merge_with_existing_user(
             db, change.entity_type, user_id, sync_id, payload,
         )
-        # 分类 icon 兜底:老 App(Flutter 3.0 及之前)可能推空 icon 的 category。
-        # 写进 projection 前按分类名字 byName 推一次,跟 alembic 0002 backfill
-        # 对齐,避免 web 端继续看到兜底图。Flutter 3.0.1 做完 write-time
-        # migration 后这段可以退役。
-        if change.entity_type == "category":
-            icon_val = merged.get("icon") if isinstance(merged, dict) else None
-            if icon_val is None or (isinstance(icon_val, str) and not icon_val.strip()):
-                merged = {**merged, "icon": resolve_icon_by_name(merged.get("name"))}
         _USER_UPSERT_DISPATCH[change.entity_type](
             db,
             user_id=user_id,

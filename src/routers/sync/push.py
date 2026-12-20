@@ -13,7 +13,12 @@ from ...models import SyncOperationReceipt, TransactionMoveRetirement
 from ...recurring_handoff import check_mobile_push
 from ...schemas import SyncChangeOut, SyncPushItemResult
 from ...services.sync_health import observe_server_errors, record_failure, record_recovery
-from ...sync_applier import merge_with_existing, merge_with_existing_user
+from ...sync_applier import (
+    CategoryIntegrityError,
+    merge_with_existing,
+    merge_with_existing_user,
+    validate_category_upsert_payload,
+)
 from ._shared import (
     INDIVIDUAL_ENTITY_TYPES,
     SCOPE_APP_WRITE,
@@ -237,6 +242,29 @@ async def _push_for_device(
         if ledger is not None and ledger.id not in locked_ids:
             await run_in_threadpool(lock_ledger_for_materialize, db, ledger.id)
             locked_ids.add(ledger.id)
+
+        # issue #126: 分类 upsert 完整性校验（空名称 / 无父二级 / 无效父级引用一律拒绝,
+        # 避免脏数据覆盖服务端分类投影）。校验/规范化基于「与现有行合并后」的
+        # payload,兼容只带部分字段的局部更新;合法二级分类以服务端父分类真实名称
+        # 规范化 parentName。
+        if is_user_global and change.entity_type == "category" and change.action == "upsert":
+            merged_category = merge_with_existing_user(
+                db, "category", current_user.id, change.entity_sync_id,
+                dict(change.payload or {}),
+            )
+            try:
+                validate_category_upsert_payload(
+                    db, user_id=current_user.id,
+                    sync_id=change.entity_sync_id, merged=merged_category,
+                )
+            except CategoryIntegrityError as exc:
+                logger.warning(
+                    "sync.push.reject invalid category user=%s sync_id=%s reason=%s",
+                    current_user.id, change.entity_sync_id, exc,
+                )
+                receipt.reason = str(exc)
+                rejected += 1
+                continue
 
         # Clamp incoming updated_at to the server clock to neutralize client
         # clock skew. Without this, a mobile device whose local clock is ahead
