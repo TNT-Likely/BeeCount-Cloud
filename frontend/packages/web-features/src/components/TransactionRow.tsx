@@ -5,6 +5,7 @@ import { CategoryIcon } from './CategoryIcon'
 import { TagChip } from './TagChip'
 import { currencySymbol } from '../lib/currencies'
 import { composeTransactionRowTitle, type NoteDisplayMode } from '../lib/transactionRowTitle'
+import { formatTransactionTime } from '../lib/transactionTime'
 
 export type TransactionRowVariant = 'default' | 'compact'
 
@@ -52,6 +53,9 @@ type CommonProps = {
   showLedger?: boolean
   /** 备注显示方式:'note' = 备注优先(有备注显示备注);默认 'category' = 分类 + 备注括号。 */
   noteDisplayMode?: NoteDisplayMode
+  /** 「显示交易时间」偏好:开启 → meta 行时间显示 `YYYY-MM-DD HH:mm:ss`;关闭(默认,
+   *  与 App 偏好默认值一致)→ 只显示日期 `YYYY-MM-DD`。 */
+  showTransactionTime?: boolean
   /** 账户详情中的转账金额按该账户显示正负方向；不传时显示交易金额。 */
   currentAccountId?: string
 }
@@ -85,6 +89,7 @@ export function TransactionRow({
   onToggleSelect,
   showLedger = false,
   noteDisplayMode = 'category',
+  showTransactionTime = false,
   currentAccountId
 }: CommonProps) {
   const t = useT()
@@ -279,7 +284,9 @@ export function TransactionRow({
         <div className={`mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 self-end ${
           isCompact ? 'text-[11px]' : 'text-xs'
         } text-muted-foreground`}>
-          <span className="font-mono tabular-nums">{formatDateTime(row.happened_at)}</span>
+          <span className="font-mono tabular-nums">
+            {formatTransactionTime(row.happened_at, showTransactionTime ? 'datetime' : 'date')}
+          </span>
           {accountText && accountText !== '-' ? (
             <span className="truncate">· {accountText}</span>
           ) : null}
@@ -464,15 +471,4 @@ function UserMiniAvatar({
       {letter}
     </span>
   )
-}
-
-function formatDateTime(value: string | null | undefined): string {
-  if (!value) return '-'
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return value
-  const mm = String(d.getMonth() + 1).padStart(2, '0')
-  const dd = String(d.getDate()).padStart(2, '0')
-  const hh = String(d.getHours()).padStart(2, '0')
-  const mi = String(d.getMinutes()).padStart(2, '0')
-  return `${d.getFullYear()}-${mm}-${dd} ${hh}:${mi}`
 }

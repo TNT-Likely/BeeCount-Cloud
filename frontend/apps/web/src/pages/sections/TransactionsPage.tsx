@@ -15,6 +15,7 @@ import { useSyncRefresh } from '../../context/SyncSocketContext'
 // SettingsHealthSection 现仅被 SettingsHealthPage 使用。
 // SettingsProfileAppearanceSection 现仅被 SettingsProfilePage 使用。
 import { useAuth } from '../../context/AuthContext'
+import { useShowTransactionTime } from '../../hooks/useShowTransactionTime'
 import { useLedgers } from '../../context/LedgersContext'
 import { useSharedLedgerResources } from '../../context/SharedLedgerResourcesContext'
 import { bundleToReadResources } from '../../lib/shared-ledger-mappers'
@@ -291,6 +292,8 @@ export function TransactionsPage() {
     isAdminResolved,
     refreshProfile,
   } = useAuth()
+  // 「显示交易时间」偏好(#166):直接读 profile,切换后列表立即跟随。
+  const showTransactionTime = useShowTransactionTime()
   const {
     ledgers,
     activeLedgerId,
@@ -1864,6 +1867,7 @@ export function TransactionsPage() {
                 baseCurrency={txWriteLedgerCurrency}
                 currencyRates={txCurrencyRates}
                 noteDisplayMode={profileMe?.appearance?.note_display_mode ?? 'category'}
+                showTransactionTime={showTransactionTime}
                 selectionMode={selectionMode}
                 selectedIds={selectedTxIds}
                 onToggleSelect={handleToggleSelect}

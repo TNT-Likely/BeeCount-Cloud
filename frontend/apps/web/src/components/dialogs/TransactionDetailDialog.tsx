@@ -9,7 +9,7 @@ import {
   DialogTitle,
   useT,
 } from '@beecount/ui'
-import { buildTagColorMap, TagChip } from '@beecount/web-features'
+import { buildTagColorMap, formatTransactionTime, TagChip } from '@beecount/web-features'
 import { Calendar, ChevronLeft, ChevronRight, Edit3, Hash, ImageOff, Tag, User, Wallet, X } from 'lucide-react'
 
 import { useAttachmentPreview } from '../../context/AttachmentPreviewContext'
@@ -114,9 +114,10 @@ export function TransactionDetailDialog({
                   })}
                 </span>
               ) : null}
+              {/* 详情始终显示到秒(与 App 详情页一致),不受「显示交易时间」偏好影响。 */}
               <span className="text-xs text-muted-foreground">
                 <Calendar className="mr-1 inline h-3 w-3" />
-                {formatDateTime(tx.happened_at)}
+                {formatTransactionTime(tx.happened_at, 'datetime')}
               </span>
             </div>
 
@@ -271,17 +272,6 @@ function DetailRow({
       </div>
     </div>
   )
-}
-
-function formatDateTime(value: string | null | undefined): string {
-  if (!value) return '-'
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return value
-  const mm = String(d.getMonth() + 1).padStart(2, '0')
-  const dd = String(d.getDate()).padStart(2, '0')
-  const hh = String(d.getHours()).padStart(2, '0')
-  const mi = String(d.getMinutes()).padStart(2, '0')
-  return `${d.getFullYear()}-${mm}-${dd} ${hh}:${mi}`
 }
 
 /**

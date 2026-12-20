@@ -31,6 +31,7 @@ import {
 } from 'lucide-react'
 
 import { useAuth } from '../../context/AuthContext'
+import { useShowTransactionTime } from '../../hooks/useShowTransactionTime'
 import type { DetailScope } from '../../lib/txDialogEvents'
 import { DetailScopeToggle } from './DetailScopeToggle'
 
@@ -87,6 +88,7 @@ export function AccountDetailDialog({
   const t = useT()
   const { profileMe } = useAuth()
   const noteDisplayMode = profileMe?.appearance?.note_display_mode ?? 'category'
+  const showTransactionTime = useShowTransactionTime()
   const [breakdownOpen, setBreakdownOpen] = useState(false)
 
   // 切换账户或关闭弹窗时重置本期明细折叠态，对齐 App v2 默认折叠层级。
@@ -141,6 +143,7 @@ export function AccountDetailDialog({
                 emptyTitle={t('transactions.empty.forAccount.title')}
                 showLedger={scope === 'all'}
                 noteDisplayMode={noteDisplayMode}
+                showTransactionTime={showTransactionTime}
                 currentAccountId={account.id}
               />
             </div>
