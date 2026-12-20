@@ -265,6 +265,7 @@ const en = {
   'import.stats.warnings.more': '… {count} more',
   'import.stats.errors.title': 'Parse errors ({count}) — must fix before import',
   'import.stats.errors.more': '… {count} more',
+  'import.stats.errors.categoryNameTooLong': 'Category name exceeds {max} characters',
   'import.target.title': 'Import target',
   'import.target.ledger': 'Target ledger',
   'import.target.pickLedger': 'Pick a ledger',
@@ -1715,6 +1716,7 @@ const en = {
   'error.LEDGER_ALREADY_EXISTS': 'Ledger id already exists.',
   'error.ENTITY_NOT_FOUND': 'Legacy data ID is being repaired. Please refresh and try again.',
   'error.WRITE_VALIDATION_FAILED': 'Write validation failed. Please check input values.',
+  'error.VALIDATION_ERROR': 'Submitted values failed validation: {reason}',
   'error.USER_EMAIL_EXISTS': 'Email already exists.',
   'error.USER_PASSWORD_TOO_SHORT': 'Password must be at least 6 characters.',
 

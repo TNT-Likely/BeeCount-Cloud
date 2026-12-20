@@ -208,3 +208,126 @@ describe('i18n parity', () => {
     }
   })
 })
+
+/**
+ * 422 不再只提示「操作失败,请稍后重试。」:说出服务端给的具体原因。分类名上限
+ * 两条路径(新建 422、改名 400)都要落到同一句看得懂的话上。
+ */
+describe('i18n 422 与分类名上限的失败提示', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  const t = (key: string, params?: Record<string, string | number>) =>
+    params ? `${key}${JSON.stringify(params)}` : key
+  const item = (type: string, msg: string, ctx?: Record<string, unknown>) => [
+    { type, loc: ['body', 'name'], msg, ctx }
+  ]
+  const rejected = (options: ConstructorParameters<typeof ApiError>[1]) =>
+    localizeError(new ApiError('server message', options), t)
+
+  it('422 with a known reason type shows the localized reason using the server limit', () => {
+    expect(
+      rejected({
+        status: 422,
+        code: 'VALIDATION_ERROR',
+        validation: item('category_name_too_long', 'category name must be at most 20 characters', {
+          max_length: 20
+        })
+      })
+    ).toBe('categories.error.nameTooLong{"max":20}')
+    // 服务端没带 ctx 时退回本地常量。
+    expect(
+      rejected({
+        status: 422,
+        code: 'VALIDATION_ERROR',
+        validation: item('category_name_too_long', 'category name must be at most 20 characters')
+      })
+    ).toBe('categories.error.nameTooLong{"max":20}')
+  })
+
+  it('422 with any other reason shows what the server said instead of a retry hint', () => {
+    expect(
+      rejected({
+        status: 422,
+        code: 'VALIDATION_ERROR',
+        validation: item('string_too_long', 'String should have at most 255 characters', {
+          max_length: 255
+        })
+      })
+    ).toBe('error.VALIDATION_ERROR{"reason":"name: String should have at most 255 characters"}')
+    // pydantic 给普通 ValueError 加的固定前缀去掉;没有字段名就只留原因。
+    expect(
+      rejected({
+        status: 422,
+        code: 'VALIDATION_ERROR',
+        validation: [{ type: 'value_error', loc: ['body'], msg: 'Value error, bad input' }]
+      })
+    ).toBe('error.VALIDATION_ERROR{"reason":"bad input"}')
+  })
+
+  it('422 without details and every other failure keep their previous message', () => {
+    expect(rejected({ status: 422, code: 'VALIDATION_ERROR' })).toBe('error.default')
+    expect(rejected({ status: 400, code: 'WRITE_VALIDATION_FAILED' })).toBe(
+      'error.WRITE_VALIDATION_FAILED'
+    )
+    expect(rejected({ status: 500, code: 'INTERNAL_ERROR' })).toBe('error.INTERNAL_ERROR')
+    expect(rejected({ status: 409, code: 'WRITE_CONFLICT', latestChangeId: 7 })).toContain(
+      'error.WRITE_CONFLICT'
+    )
+  })
+
+  it('a rejected rename (400, its own code) reads the same as a rejected create', () => {
+    expect(rejected({ status: 400, code: 'CATEGORY_NAME_TOO_LONG' })).toBe(
+      'categories.error.nameTooLong{"max":20}'
+    )
+  })
+
+  it('renders the localized sentences through the real dictionaries', () => {
+    const expected: Record<string, string> = {
+      'zh-CN':
+        '分类名称最多 20 个字。|分类名称最多 20 个字。|提交的内容未通过校验：name: String should have at most 255 characters',
+      'zh-TW':
+        '分類名稱最多 20 個字。|分類名稱最多 20 個字。|提交的內容未通過驗證：name: String should have at most 255 characters',
+      en: [
+        'Category name can be at most 20 characters.',
+        'Category name can be at most 20 characters.',
+        'Submitted values failed validation: name: String should have at most 255 characters'
+      ].join('|')
+    }
+    function Probe() {
+      const translate = useT()
+      const say = (options: ConstructorParameters<typeof ApiError>[1]) =>
+        localizeError(new ApiError('server message', options), translate)
+      return createElement(
+        'span',
+        null,
+        [
+          say({
+            status: 422,
+            code: 'VALIDATION_ERROR',
+            validation: item(
+              'category_name_too_long',
+              'category name must be at most 20 characters',
+              { max_length: 20 }
+            )
+          }),
+          say({ status: 400, code: 'CATEGORY_NAME_TOO_LONG' }),
+          say({
+            status: 422,
+            code: 'VALIDATION_ERROR',
+            validation: item('string_too_long', 'String should have at most 255 characters')
+          })
+        ].join('|')
+      )
+    }
+    for (const [locale, text] of Object.entries(expected)) {
+      vi.stubGlobal('window', { localStorage: { getItem: () => locale } })
+      expect(
+        renderToStaticMarkup(
+          createElement(LocaleProvider, { dictionaries, children: createElement(Probe) })
+        )
+      ).toBe(`<span>${text}</span>`)
+    }
+  })
+})

@@ -4,6 +4,8 @@ import { ChevronDown, ChevronRight } from 'lucide-react'
 import { Card, CardContent, useT } from '@beecount/ui'
 import type { ImportStats } from '@beecount/api-client'
 
+import { importErrorText } from './importErrorText'
+
 interface Props {
   stats: ImportStats
 }
@@ -117,8 +119,7 @@ export function ImportStatsCard({ stats }: Props) {
             <ul className="max-h-48 space-y-1 overflow-y-auto text-[11px] text-destructive">
               {stats.parse_errors.map((e, idx) => (
                 <li key={idx}>
-                  <span className="font-mono">L{e.row_number}</span> · {e.code}
-                  {e.field_name ? ` (${e.field_name})` : ''} · {e.message}
+                  <span className="font-mono">L{e.row_number}</span> · {importErrorText(e, t)}
                 </li>
               ))}
               {stats.parse_errors_total > stats.parse_errors.length ? (

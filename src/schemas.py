@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from .category_names import CATEGORY_NAME_LIMIT_MESSAGE, category_name_too_long
+from .category_names import category_name_limit_error, category_name_too_long
 
 
 # 6 位 hex，开头必须有 #；字母大小写都接受，validator 会归一化成大写。
@@ -956,7 +956,9 @@ class WriteCategoryCreateRequest(WriteBaseRequest):
     @classmethod
     def _name_within_limit(cls, value: str) -> str:
         if category_name_too_long(value):
-            raise ValueError(CATEGORY_NAME_LIMIT_MESSAGE)
+            # 自定义 type 而不是普通 ValueError:422 响应里带机器可读的
+            # category_name_too_long 和 max_length,网页据此给出本地化原因。
+            raise category_name_limit_error()
         return value
 
 

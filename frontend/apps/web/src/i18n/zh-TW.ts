@@ -232,6 +232,7 @@ const zhTW = {
   'import.stats.warnings.more': '還有 {count} 條…',
   'import.stats.errors.title': '解析錯誤({count} 條)— 必須修復後才能匯入',
   'import.stats.errors.more': '還有 {count} 條…',
+  'import.stats.errors.categoryNameTooLong': '分類名超過 {max} 個字',
   'import.target.title': '匯入目標',
   'import.target.ledger': '匯入到帳本',
   'import.target.pickLedger': '請選擇帳本',
@@ -1661,6 +1662,7 @@ const zhTW = {
   'error.LEDGER_ALREADY_EXISTS': '帳本 ID 已存在。',
   'error.ENTITY_NOT_FOUND': '舊資料 ID 正在自動修復，請重新整理後再試一次。',
   'error.WRITE_VALIDATION_FAILED': '寫入驗證失敗，請檢查輸入。',
+  'error.VALIDATION_ERROR': '提交的內容未通過驗證：{reason}',
   'error.USER_EMAIL_EXISTS': '此信箱已存在。',
   'error.USER_PASSWORD_TOO_SHORT': '密碼至少需 6 碼。',
 

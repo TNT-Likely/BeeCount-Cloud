@@ -79,7 +79,23 @@ Web 表单的同一个常量在 `frontend/packages/web-features/src/lib/category
 - 只约束「新名字」。存量超长分类在名称未变化时必须还能保存,所以
   `WriteCategoryUpdateRequest.name` 的 schema 上限保持 255,「改名才受限」在
   `snapshot_mutator.update_category` 比对旧名后判定 —— 不要收回到 schema 层。
-- 导入(`/import/*`)与 `/sync/push` 不走这层校验,仍按原样落库。
+- 各入口的拦截点:
+  - 写接口新建:schema 层,422,`validation[].type` 是 `category_name_too_long`。
+  - 改名:400,专属 code `CATEGORY_NAME_TOO_LONG`(不混在 `WRITE_VALIDATION_FAILED` 里)。
+  - 导入:`services/import_data/transformer.py` 在预览阶段按行报
+    `PARSE_CATEGORY_NAME_TOO_LONG`,只管这次导入会**新建**的分类;执行前服务端
+    重跑同一套校验,有行错误整单不执行。
+  - `snapshot_mutator.create_category` 兜底。`/sync/push` 不校验。
+- 网页(`apps/web/src/i18n/errors.ts`)把上面两种错误本地化成同一句提示;改
+  错误码或 type 时两边一起改。
+
+### 接口失败提示(Frontend)
+
+页面统一用 `localizeError(err, t)` 把 `ApiError` 转成提示文案。422
+(`VALIDATION_ERROR`)会带出服务端 `validation[]` 里的具体原因:校验器抛 pydantic
+`PydanticCustomError` 并给了机器可读 `type` 的,在 `errors.ts` 的
+`VALIDATION_REASONS` 登记本地化文案;没登记的原样显示服务端原话。其它状态码
+按 `ERROR_KEYS` 映射,行为不变。
 
 ### 测试
 

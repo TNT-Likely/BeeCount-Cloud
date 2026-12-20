@@ -17,6 +17,7 @@ import {
 } from '@beecount/api-client'
 
 import { useAuth } from '../../context/AuthContext'
+import { importErrorReason } from './importErrorText'
 
 type StageProgress = {
   stage: 'accounts' | 'categories' | 'tags' | 'transactions'
@@ -171,7 +172,7 @@ export function ImportProgressDialog({ open, importToken, onClose, onSuccess }: 
                   {errorData.row_number > 0 ? ` · L${errorData.row_number}` : ''}
                   {errorData.field_name ? ` · ${errorData.field_name}` : ''}
                 </p>
-                <p className="mt-1 text-muted-foreground">{errorData.message}</p>
+                <p className="mt-1 text-muted-foreground">{importErrorReason(errorData, t)}</p>
                 {errorData.raw_line ? (
                   <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px]">
                     {errorData.raw_line}

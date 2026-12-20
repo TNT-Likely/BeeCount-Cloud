@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Iterable
 
+from ...category_names import CATEGORY_NAME_MAX_LENGTH, category_name_too_long
 from .schema import (
     ImportError,
     ImportFieldMapping,
@@ -20,6 +21,9 @@ from .schema import (
 )
 
 logger = logging.getLogger(__name__)
+
+# 这次导入会新建的分类名超过统一上限(src/category_names.py)。
+CATEGORY_NAME_TOO_LONG_ERROR_CODE = "PARSE_CATEGORY_NAME_TOO_LONG"
 
 
 # 收支类型标准化
@@ -52,11 +56,17 @@ def apply_mapping(
     *,
     rows: Iterable[ParsedRow],
     mapping: ImportFieldMapping,
+    existing_category_keys: set[tuple[str, str]] | None = None,
 ) -> tuple[list[ImportTransaction], list[ImportError], list[ParseWarning]]:
     """逐行 transform,返回 (txs, errors, additional_warnings)。
 
     errors 非空 → caller 可拒绝执行(整体回滚契约)。
     warnings 给前端的统计 UI 展示。
+
+    ``existing_category_keys`` 是目标账本里已有的分类 ``(name, kind)``。这次导入
+    会**新建**的分类名超过上限时按行报错,预览和执行用同一套判定;账本里已有的
+    分类(包括上限收紧前建的超长名)照常引用。传 ``None`` 表示还不知道导入到哪个
+    账本,先不校验。
     """
     txs: list[ImportTransaction] = []
     errors: list[ImportError] = []
@@ -84,7 +94,7 @@ def apply_mapping(
 
     for row in rows:
         try:
-            tx = _transform_row(row, mapping)
+            tx = _transform_row(row, mapping, existing_category_keys)
             if tx is not None:
                 txs.append(tx)
         except _RowError as exc:
@@ -101,7 +111,11 @@ def apply_mapping(
     return txs, errors, warnings
 
 
-def _transform_row(row: ParsedRow, mapping: ImportFieldMapping) -> ImportTransaction | None:
+def _transform_row(
+    row: ParsedRow,
+    mapping: ImportFieldMapping,
+    existing_category_keys: set[tuple[str, str]] | None,
+) -> ImportTransaction | None:
     cells = row.cells
 
     # 1. tx_type
@@ -158,6 +172,13 @@ def _transform_row(row: ParsedRow, mapping: ImportFieldMapping) -> ImportTransac
     # 6. 分类 / 二级分类 → tx.category_name(leaf) + tx.parent_category_name(级 1)
     cat_value = opt(mapping.category_name)         # 一级分类(broad)
     sub_value = opt(mapping.subcategory_name)      # 二级分类(specific)
+    # 转账不建分类。其余行里,导入会新建的分类名(一级 / 二级都可能新建)要在
+    # 预览阶段就按行报错,而不是等执行时整单失败。
+    if existing_category_keys is not None and tx_type != "transfer":
+        _reject_overlong_new_category(cat_value, tx_type, "category_name", existing_category_keys)
+        _reject_overlong_new_category(
+            sub_value, tx_type, "subcategory_name", existing_category_keys
+        )
     if sub_value:
         tx_category_name = sub_value
         tx_parent_name = cat_value  # 一级作为 parent
@@ -188,6 +209,24 @@ def _transform_row(row: ParsedRow, mapping: ImportFieldMapping) -> ImportTransac
         source_row_number=row.row_number,
         source_raw_line=row.raw_line,
     )
+
+
+def _reject_overlong_new_category(
+    name: str | None, kind: str, field_name: str, existing_keys: set[tuple[str, str]]
+) -> None:
+    """``name`` 是这次导入会新建的分类且超过统一上限时报行错误。
+
+    判定复用 src/category_names.py(码点计、去首尾空白),与写接口 / MCP 同口径。
+    账本里已有的分类不受影响,哪怕它是上限收紧前建的超长名。
+    """
+    if name is None or (name, kind) in existing_keys:
+        return
+    if category_name_too_long(name):
+        raise _RowError(
+            CATEGORY_NAME_TOO_LONG_ERROR_CODE,
+            field_name,
+            f"category name exceeds {CATEGORY_NAME_MAX_LENGTH} characters: {name!r}",
+        )
 
 
 def _parse_tx_type(

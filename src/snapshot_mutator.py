@@ -650,6 +650,10 @@ def create_category(snapshot: dict, payload: dict) -> tuple[dict, str]:
     kind = str(payload.get("kind") or "expense").strip()
     if kind not in {"expense", "income", "transfer"}:
         raise ValueError("write validation failed: invalid category kind")
+    # 兜底:写接口在 schema 层、导入在预览阶段都已经先拦下超长名(那边能给出
+    # 更具体的错误),这里保证任何调用方都建不出超过上限的新分类。
+    if category_name_too_long(name):
+        raise ValueError(f"write validation failed: {CATEGORY_NAME_LIMIT_MESSAGE}")
     if any(
         str(row.get("name", "")).strip().lower() == name.lower()
         and str(row.get("kind", "")).strip() == kind

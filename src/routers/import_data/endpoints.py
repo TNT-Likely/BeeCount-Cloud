@@ -338,8 +338,14 @@ async def execute_import(
         )
     ledger = _resolve_target_ledger(db, current_user, entry.target_ledger_id)
 
-    # transform 一次,确认无 row error 再开 transaction(避免无意义锁占用)
-    txs, errors, _ = apply_mapping(rows=entry.data.rows, mapping=entry.mapping)
+    # transform 一次,确认无 row error 再开 transaction(避免无意义锁占用)。行校验
+    # 与预览是同一套,包括「这次导入会新建的分类名不超过上限」:有错就整单不执行。
+    _, existing_category_keys, _, _ = build_existing_sets(snapshot_builder.build(db, ledger))
+    txs, errors, _ = apply_mapping(
+        rows=entry.data.rows,
+        mapping=entry.mapping,
+        existing_category_keys=existing_category_keys,
+    )
     if errors:
         async def err_stream():
             err = errors[0]
@@ -715,24 +721,36 @@ def _build_summary(
     db: Session,
     current_user: User,
 ) -> ImportSummary:
-    """跑一次 transform + stats 计算并打包。"""
-    txs, errors, warnings = apply_mapping(rows=data.rows, mapping=mapping)
+    """跑一次 transform + stats 计算并打包。
 
+    行校验(含「这次导入会新建的分类名不超过上限」)在 transform 里按行报错,
+    所以要先知道目标账本里已有哪些分类。还没选账本、或账本不可用时先不校验
+    分类名:选好账本会重新预览,执行前服务端还会再校验一次。
+    """
+    # 先看目标账本里已有哪些分类,transform 时据此判断哪些分类是这次新建的。
+    existing_category_keys: set[tuple[str, str]] | None
     if target_ledger_ext_id:
         try:
             ledger = _resolve_target_ledger(db, current_user, target_ledger_ext_id)
             snapshot = snapshot_builder.build(db, ledger)
             existing_acc, existing_cat, existing_tag, existing_dedup = build_existing_sets(snapshot)
+            existing_category_keys = existing_cat
         except HTTPException:
             existing_acc = set()
             existing_cat = set()
             existing_tag = set()
             existing_dedup = set()
+            existing_category_keys = None
     else:
         existing_acc = set()
         existing_cat = set()
         existing_tag = set()
         existing_dedup = set()
+        existing_category_keys = None
+
+    txs, errors, warnings = apply_mapping(
+        rows=data.rows, mapping=mapping, existing_category_keys=existing_category_keys
+    )
 
     stats = compute_stats(
         txs=txs,

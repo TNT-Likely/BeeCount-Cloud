@@ -8,6 +8,8 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from .category_names import CATEGORY_NAME_LIMIT_MESSAGE, CATEGORY_NAME_TOO_LONG_ERROR_CODE
+
 logger = logging.getLogger("beecount.errors")
 
 _DETAIL_ERROR_CODE_RULES: list[tuple[str, str]] = [
@@ -25,6 +27,9 @@ _DETAIL_ERROR_CODE_RULES: list[tuple[str, str]] = [
     ("viewer cannot push changes", "SYNC_VIEWER_WRITE_FORBIDDEN"),
     ("no write access to ledger", "SYNC_LEDGER_WRITE_FORBIDDEN"),
     ("write conflict", "WRITE_CONFLICT"),
+    # 必须排在下一行之前:分类改名超长的 message 以 "write validation failed:" 开头,
+    # 这里把它单独识别出来,网页才能给出具体原因而不是通用的「写入校验失败」。
+    (CATEGORY_NAME_LIMIT_MESSAGE, CATEGORY_NAME_TOO_LONG_ERROR_CODE),
     ("write validation failed", "WRITE_VALIDATION_FAILED"),
     ("write role forbidden", "WRITE_ROLE_FORBIDDEN"),
     ("entity not found", "ENTITY_NOT_FOUND"),

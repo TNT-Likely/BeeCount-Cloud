@@ -5,8 +5,10 @@
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import ANY
 
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
@@ -22,18 +24,29 @@ from test_mcp_attachments import ledger as ledger
 from test_mcp_attachments import run
 from test_user_global_sync import _make_client
 
-from src.category_names import CATEGORY_NAME_MAX_LENGTH, category_name_too_long
+from src.category_names import (
+    CATEGORY_NAME_MAX_LENGTH,
+    CATEGORY_NAME_TOO_LONG_ERROR_CODE,
+    CATEGORY_NAME_TOO_LONG_ERROR_TYPE,
+    category_name_too_long,
+)
 from src.main import app
 from src.mcp import capability_tools as capabilities
 from src.mcp import server
 from src.mcp.tools import read_tools as rt
 from src.mcp.tools import write_tools as wt
 from src.models import Ledger, MCPWriteOperation, ReadTxProjection, UserCategoryProjection
+from src.services.import_data import ImportFieldMapping, apply_mapping, parse_csv_text
 from src.services.import_data.cache import clear_all
+from src.services.import_data.transformer import (
+    CATEGORY_NAME_TOO_LONG_ERROR_CODE as IMPORT_CATEGORY_NAME_TOO_LONG_CODE,
+)
 
 LIMIT = CATEGORY_NAME_MAX_LENGTH
 # 收紧之前(上限 255)由 Web / 导入 / MCP 建下的名称。
 LEGACY_NAME = "这是早期通过CSV导入带进来的超长分类名称之一"
+# 导入文件里这次会新建的超长分类名(24 个字)。
+IMPORT_LONG_CATEGORY = "这是一个超过二十个字的全新分类名称来自导入文件"
 # ZWJ 家庭 emoji:可见 1 个字符 = 5 个码点。
 FAMILY_EMOJI = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
 
@@ -127,6 +140,9 @@ def test_create_accepts_limit_and_rejects_one_over(workspace, label, at_limit, o
     [error] = body["validation"]
     assert error["loc"] == ["body", "name"]
     assert f"at most {LIMIT} characters" in error["msg"]
+    # 机器可读的原因:网页据此给出本地化提示,而不是通用的「操作失败」。
+    assert error["type"] == CATEGORY_NAME_TOO_LONG_ERROR_TYPE
+    assert error["ctx"] == {"max_length": LIMIT}
     assert [c["name"] for c in categories(workspace)] == [at_limit]
 
 
@@ -185,10 +201,22 @@ def test_update_rejects_new_name_over_limit(workspace, new_name_index):
     )
     assert response.status_code == 400, response.text
     body = response.json()
-    assert body["error"]["code"] == "WRITE_VALIDATION_FAILED"
+    # 专属 code(不是笼统的 WRITE_VALIDATION_FAILED):网页据此给出具体原因。
+    assert body["error"]["code"] == CATEGORY_NAME_TOO_LONG_ERROR_CODE
     assert f"at most {LIMIT} characters" in body["error"]["message"]
     assert row_of(workspace, sync_id)["name"] == LEGACY_NAME
     assert row_of(workspace, sync_id)["icon"] != "coffee"
+
+
+def test_create_category_mutator_refuses_overlong_names_as_last_resort():
+    """写接口在 schema 层、导入在预览阶段先拦;mutator 保证没有入口能绕过。"""
+    from src.snapshot_mutator import create_category as mutate_create_category
+
+    empty = {"items": [], "count": 0}
+    with pytest.raises(ValueError, match=f"at most {LIMIT} characters"):
+        mutate_create_category(empty, {"name": IMPORT_LONG_CATEGORY, "kind": "expense"})
+    target, sync_id = mutate_create_category(empty, {"name": "餐" * LIMIT, "kind": "expense"})
+    assert sync_id.startswith("cat_") and target["categories"][0]["name"] == "餐" * LIMIT
 
 
 def test_update_rejects_new_name_over_limit_for_normal_category(workspace):
@@ -281,6 +309,156 @@ def test_import_rows_referencing_legacy_long_category_keep_working(workspace):
     assert "event: complete" in done.text, done.text
     assert category_names_in_ledger(sessions, ledger_id) == [LEGACY_NAME]
     assert len(row_of(workspace, "cat_legacy_long")["name"]) > LIMIT
+    clear_all()
+
+
+IMPORT_MAPPING = ImportFieldMapping(
+    tx_type="类型", amount="金额", happened_at="时间",
+    category_name="一级分类", subcategory_name="二级分类",
+)
+IMPORT_ROWS = (
+    f"支出,10,2024-05-01 10:00,{IMPORT_LONG_CATEGORY},",  # L2 一级超长,账本里没有
+    f"支出,20,2024-05-02 10:00,{LEGACY_NAME},",  # L3 一级超长,但账本里已有
+    f"支出,30,2024-05-03 10:00,餐饮,{IMPORT_LONG_CATEGORY}",  # L4 二级超长
+    f"收入,40,2024-05-04 10:00,{IMPORT_LONG_CATEGORY},",  # L5 收入域没有同名分类
+    f"转账,50,2024-05-05 10:00,{IMPORT_LONG_CATEGORY},",  # L6 转账不建分类
+    "支出,60,2024-05-06 10:00,餐饮,",  # L7 正常
+)
+IMPORT_CODE = IMPORT_CATEGORY_NAME_TOO_LONG_CODE
+
+
+def import_errors(existing_category_keys):
+    data = parse_csv_text(raw_text="类型,金额,时间,一级分类,二级分类\n" + "\n".join(IMPORT_ROWS) + "\n")
+    txs, errors, _ = apply_mapping(
+        rows=data.rows, mapping=IMPORT_MAPPING, existing_category_keys=existing_category_keys
+    )
+    return txs, errors
+
+
+def test_import_transform_reports_overlong_new_category_per_row():
+    txs, errors = import_errors({(LEGACY_NAME, "expense")})
+    assert [(e.code, e.row_number, e.field_name) for e in errors] == [
+        (IMPORT_CODE, 2, "category_name"),
+        (IMPORT_CODE, 4, "subcategory_name"),
+        (IMPORT_CODE, 5, "category_name"),
+    ]
+    assert all(IMPORT_LONG_CATEGORY in e.message for e in errors)
+    # 出错的行不进 txs;引用既有超长分类的行、转账行、正常行照常可导入。
+    assert [tx.source_row_number for tx in txs] == [3, 6, 7]
+
+    # 还不知道导入到哪个账本(None)时不校验:选好账本会重新预览。
+    assert import_errors(None)[1] == []
+
+
+def import_csv_upload(workspace, csv, *, target=True):
+    client, token, _, ledger_id, _ = workspace
+    response = client.post(
+        "/api/v1/import/upload",
+        files={"file": ("names.csv", csv.encode("utf-8"), "text/csv")},
+        data={"target_ledger_id": ledger_id} if target else {},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def sse_events(text):
+    events = []
+    for block in text.split("\n\n"):
+        lines = block.splitlines()
+        event = next((line[6:].strip() for line in lines if line.startswith("event:")), "")
+        data = "".join(line[5:].strip() for line in lines if line.startswith("data:"))
+        if event:
+            events.append((event, json.loads(data)))
+    return events
+
+
+def test_import_preview_reports_overlong_new_category_and_execute_refuses(workspace):
+    clear_all()
+    client, token, _, ledger_id, sessions = workspace
+    seed_legacy_category(workspace)
+    csv = "类型,金额,时间,分类\n" + "\n".join([
+        f"支出,10,2024-05-01 10:00,{IMPORT_LONG_CATEGORY}",
+        f"支出,20,2024-05-02 10:00,{LEGACY_NAME}",
+        f"支出,30,2024-05-03 10:00,{IMPORT_LONG_CATEGORY}",
+    ]) + "\n"
+    headers = {"Authorization": f"Bearer {token}"}
+
+    summary = import_csv_upload(workspace, csv)
+    stats = summary["stats"]
+    # 预览阶段按行报错;引用既有超长分类的那一行不受影响。
+    assert [(e["code"], e["row_number"], e["field_name"]) for e in stats["parse_errors"]] == [
+        (IMPORT_CODE, 2, "category_name"),
+        (IMPORT_CODE, 4, "category_name"),
+    ]
+    assert stats["parse_errors_total"] == 2 and stats["total_rows"] == 1
+    assert IMPORT_LONG_CATEGORY not in stats["categories"]["new_names"]
+    assert LEGACY_NAME in stats["categories"]["matched_names"]
+
+    # 执行沿用现有「预览 → 执行」机制:开事务前重跑同一套行校验,有错就整单不执行。
+    done = client.post(f"/api/v1/import/{summary['import_token']}/execute", headers=headers)
+    assert sse_events(done.text)[0] == (
+        "error",
+        {"code": IMPORT_CODE, "row_number": 2, "field_name": "category_name",
+         "message": stats["parse_errors"][0]["message"], "raw_line": ANY, "total_errors": 2},
+    )
+    assert [event for event, _ in sse_events(done.text)] == ["error"]
+    assert [c["name"] for c in categories(workspace)] == [LEGACY_NAME]
+    assert category_names_in_ledger(sessions, ledger_id) == []
+    clear_all()
+
+
+def test_import_without_target_ledger_defers_category_name_check(workspace):
+    clear_all()
+    client, token, _, ledger_id, _ = workspace
+    csv = f"类型,金额,时间,分类\n支出,10,2024-05-01 10:00,{IMPORT_LONG_CATEGORY}\n"
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # 还没选账本时无法区分「新建」与「已有」,先不报,避免误报。
+    summary = import_csv_upload(workspace, csv, target=False)
+    assert summary["target_ledger_id"] is None
+    assert summary["stats"]["parse_errors_total"] == 0
+
+    # 选好账本重新预览,按行报出来。
+    preview = client.post(
+        f"/api/v1/import/{summary['import_token']}/preview",
+        headers=headers,
+        json={"target_ledger_id": ledger_id},
+    )
+    assert preview.status_code == 200, preview.text
+    assert [(e["code"], e["row_number"]) for e in preview.json()["stats"]["parse_errors"]] == [
+        (IMPORT_CODE, 2)
+    ]
+    clear_all()
+
+
+def test_import_preview_reports_overlong_new_category_for_excel_too(workspace):
+    """Excel 与 CSV 走同一个 transformer,预览同样按行报。"""
+    import io
+
+    from openpyxl import Workbook
+
+    clear_all()
+    client, token, _, ledger_id, _ = workspace
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["类型", "金额", "时间", "分类"])
+    sheet.append(["支出", 10, "2024-05-01 10:00", IMPORT_LONG_CATEGORY])
+    sheet.append(["支出", 20, "2024-05-02 10:00", "餐饮"])
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+
+    response = client.post(
+        "/api/v1/import/upload",
+        files={"file": ("names.xlsx", buffer.getvalue(),
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        data={"target_ledger_id": ledger_id},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 200, response.text
+    stats = response.json()["stats"]
+    assert [(e["code"], e["row_number"]) for e in stats["parse_errors"]] == [(IMPORT_CODE, 2)]
+    assert stats["total_rows"] == 1 and stats["categories"]["new_names"] == ["餐饮"]
     clear_all()
 
 
