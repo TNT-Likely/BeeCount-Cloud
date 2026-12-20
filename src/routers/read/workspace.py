@@ -17,6 +17,7 @@ from ._category_hierarchy import (
     load_owner_hierarchies,
 )
 from ...models import ExchangeRateCache, UserExchangeRateProjection
+from ...money import round_currency_amount
 
 # ---------------------------------------------------------------------------
 # 净值历史 — 响应 schema
@@ -668,8 +669,13 @@ def list_workspace_accounts(
         sync_id = acct.sync_id
         init_bal = float(acct.initial_balance or 0.0)
         bucket = stats.get(sync_id)
-        income_total = float(bucket.get("income", 0.0)) if bucket else 0.0
-        expense_total = float(bucket.get("expense", 0.0)) if bucket else 0.0
+        # 尾差修整(issue #165):上面 4 路 SQLite REAL SUM + float 合并会产生
+        # 分以下尾差(如 -7.275957614183426e-12 / 368.03000000000003),输出前
+        # 按账户币种精度舍入并归一负零。
+        income_total = round_currency_amount(
+            float(bucket.get("income", 0.0)) if bucket else 0.0, acct.currency)
+        expense_total = round_currency_amount(
+            float(bucket.get("expense", 0.0)) if bucket else 0.0, acct.currency)
         tx_count = int(bucket.get("count", 0)) if bucket else 0
         movement = float(bucket.get("balance", 0.0)) if bucket else 0.0
         all_accounts.append(
@@ -695,7 +701,7 @@ def list_workspace_accounts(
                 tx_count=tx_count,
                 income_total=income_total,
                 expense_total=expense_total,
-                balance=init_bal + movement,
+                balance=round_currency_amount(init_bal + movement, acct.currency),
             )
         )
 
