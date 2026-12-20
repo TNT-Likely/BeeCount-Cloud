@@ -34,12 +34,14 @@ import {
   SelectLabel,
   SelectTrigger,
   SelectValue,
+  useLocale,
   useT,
   useToast,
   usePrimaryColor,
 } from '@beecount/ui'
 
 import { patchProfileMe, uploadProfileAvatar } from '@beecount/api-client'
+import { CURRENCY_CODES, currencyDisplayName } from '@beecount/web-features'
 
 import { useAuth } from '../../context/AuthContext'
 import {
@@ -55,13 +57,6 @@ import { SettingsExchangeRatesSection } from './SettingsExchangeRatesSection'
 
 const AVATAR_MAX_BYTES = 4 * 1024 * 1024 // 4 MB,跟 server 限制一致
 const DISPLAY_NAME_MAX = 60
-
-// 主币种候选列表 —— 跟 mobile prefs `baseCurrency` 常见取值对齐。当前值不在列表时
-// 会在下方动态补进去,保证旧值也能正常展示 / 选中。
-const PRIMARY_CURRENCY_OPTIONS = [
-  'CNY', 'USD', 'EUR', 'JPY', 'HKD', 'GBP', 'KRW', 'SGD',
-  'AUD', 'CAD', 'TWD', 'THB', 'MYR', 'RUB', 'INR', 'CHF',
-]
 
 /** 按本地时段返回欢迎语 i18n key + 配图 —— 5-11 / 11-13 / 13-18 / 18-23 /
  *  23-5。icon 用 lucide-react,不同时段 vibe 不同。 */
@@ -88,6 +83,7 @@ function pickGreeting(): { key: string; icon: LucideIcon; tone: string } {
  */
 export function SettingsProfileAppearanceSection() {
   const t = useT()
+  const { locale } = useLocale()
   const toast = useToast()
   const { token, profileMe, sessionUserId, refreshProfile } = useAuth()
   const { color: primaryColor } = usePrimaryColor()
@@ -262,9 +258,10 @@ export function SettingsProfileAppearanceSection() {
   // 主币种(本位币)—— 资产折算目标,跟 mobile prefs `baseCurrency` 同步。
   const primaryCurrency = profileMe?.primary_currency || ''
   const [primaryCurrencySaving, setPrimaryCurrencySaving] = useState(false)
-  // 候选列表 ∪ 当前值(旧值可能不在内置列表,补进去保证可选中)
+  // 候选列表复用全量币种表(含 MOP 等长尾币种) ∪ 当前值(旧值可能不在表里,补进去
+  // 保证可选中)
   const currencyOptions = useMemo(() => {
-    const set = [...PRIMARY_CURRENCY_OPTIONS]
+    const set = [...CURRENCY_CODES]
     if (primaryCurrency && !set.includes(primaryCurrency)) set.unshift(primaryCurrency)
     return set
   }, [primaryCurrency])
@@ -647,11 +644,17 @@ export function SettingsProfileAppearanceSection() {
                     <SelectValue placeholder={t('settings.primaryCurrency.unset')} />
                   </SelectTrigger>
                   <SelectContent>
-                    {currencyOptions.map((code) => (
-                      <SelectItem key={code} value={code}>
-                        {code} · {t(`currency.${code}`)}
-                      </SelectItem>
-                    ))}
+                    {currencyOptions.map((code) => {
+                      const i18nKey = `currency.${code}`
+                      const translated = t(i18nKey)
+                      // 长尾币种没有 currency.<CODE> 译名 → 按当前语言用 Intl 兜底
+                      const name = translated === i18nKey ? currencyDisplayName(code, locale) : translated
+                      return (
+                        <SelectItem key={code} value={code}>
+                          {code} · {name}
+                        </SelectItem>
+                      )
+                    })}
                   </SelectContent>
                 </Select>
               </div>
