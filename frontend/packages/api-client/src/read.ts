@@ -74,8 +74,18 @@ export type ReadBudgetUsageItem = {
   used: number
 }
 
+export type ReadBudgetReserveItem = {
+  due_date: string
+  name: string
+  amount: number
+}
+
 export type ReadBudgetUsage = {
   items: ReadBudgetUsageItem[]
+  period_start?: string | null
+  period_end?: string | null
+  recurring_reserve?: number | null
+  recurring_reserve_items?: ReadBudgetReserveItem[] | null
 }
 
 /**
@@ -86,9 +96,15 @@ export type ReadBudgetUsage = {
 export async function fetchReadBudgetUsage(
   token: string,
   ledgerId: string,
+  includeRecurring = false,
 ): Promise<ReadBudgetUsage> {
+  const params = new URLSearchParams()
+  if (includeRecurring) params.set('include_recurring', 'true')
+  params.set('tz_offset_minutes', String(-new Date().getTimezoneOffset()))
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  if (zone) params.set('time_zone', zone)
   return authedGet<ReadBudgetUsage>(
-    `/read/ledgers/${encodeURIComponent(ledgerId)}/budgets/usage`,
+    `/read/ledgers/${encodeURIComponent(ledgerId)}/budgets/usage?${params}`,
     token,
   )
 }

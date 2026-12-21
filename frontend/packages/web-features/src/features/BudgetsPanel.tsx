@@ -4,6 +4,8 @@ import {
   Button,
   Dialog,
   DialogContent,
+  DialogDescription,
+  DialogTrigger,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -13,7 +15,7 @@ import {
   useT,
 } from '@beecount/ui'
 
-import type { ReadBudget, WorkspaceCategory } from '@beecount/api-client'
+import type { ReadBudget, ReadBudgetReserveItem, WorkspaceCategory } from '@beecount/api-client'
 
 import { Amount } from '../components/Amount'
 import { CategoryIcon } from '../components/CategoryIcon'
@@ -29,6 +31,15 @@ import { budgetDefaults } from '../forms'
  */
 export type BudgetUsage = {
   used: number
+}
+
+type TotalSummary = {
+  daysRemaining: number
+  dailyAvailable: number | null
+  reserved?: number | null
+  disposable?: number | null
+  period?: string
+  items?: readonly ReadBudgetReserveItem[] | null
 }
 
 type BudgetsPanelProps = {
@@ -50,7 +61,9 @@ type BudgetsPanelProps = {
   canManage: boolean
   /** 月剩余天数 / 日均可用 — 由 page 层计算后塞进来,匹配 mobile budget_page 的
    *  "本月还剩 X 天 · 日均可用 ¥Y" 文案。null = 不显示。 */
-  totalSummary?: { daysRemaining: number; dailyAvailable: number } | null
+  totalSummary?: TotalSummary | null
+  reserveEnabled?: boolean
+  onReserveChange?: (enabled: boolean) => void
 }
 
 /**
@@ -75,6 +88,8 @@ export function BudgetsPanel({
   onDelete,
   canManage,
   totalSummary,
+  reserveEnabled,
+  onReserveChange,
 }: BudgetsPanelProps) {
   const t = useT()
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -207,6 +222,14 @@ export function BudgetsPanel({
                 onDelete={() => setPendingDelete(b)}
               />
             ))}
+          {totalBudgetExists && onReserveChange ? (
+            <label className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-xl border border-border/60 bg-card px-4 py-3 text-sm">
+              {t('budgets.reserveToggle')}
+              <input type="checkbox" role="switch" className="peer sr-only"
+                checked={reserveEnabled} onChange={(event) => onReserveChange(event.target.checked)} />
+              <span aria-hidden className="relative h-6 w-11 shrink-0 rounded-full bg-muted-foreground/40 after:absolute after:left-0.5 after:top-0.5 after:size-5 after:rounded-full after:bg-white after:shadow-sm after:transition-transform peer-checked:bg-primary peer-checked:after:translate-x-5 peer-focus-visible:ring-2 peer-focus-visible:ring-ring" />
+            </label>
+          ) : null}
           {/* category 预算列表 */}
           {budgets
             .filter((b) => b.type === 'category')
@@ -355,6 +378,58 @@ export function BudgetsPanel({
   )
 }
 
+function ReserveDetails({ total, items, period, currency }: {
+  total: number
+  items: TotalSummary['items']
+  period: TotalSummary['period']
+  currency: string
+}) {
+  const t = useT()
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <button type="button" className="flex min-h-11 flex-wrap items-center gap-x-1 text-left hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+          <span>{t('budgets.reserved')}</span>
+          <Amount value={total} currency={currency} size="sm" />
+          <span className="font-medium text-primary">{t('budgets.reserveDetails')} ›</span>
+        </button>
+      </DialogTrigger>
+      <DialogContent className="bottom-0 top-auto flex max-h-[88dvh] w-full translate-y-0 flex-col gap-3 rounded-b-none rounded-t-3xl px-5 pb-6 pt-3">
+        <span aria-hidden className="mx-auto h-1 w-8 shrink-0 rounded-full bg-border" />
+        <DialogHeader className="pr-6">
+          <DialogTitle>{t('budgets.reserveTitle')}</DialogTitle>
+          <DialogDescription>
+            {period && `${period} · `}{t('budgets.reservePending')}
+          </DialogDescription>
+        </DialogHeader>
+        {items?.length ? (
+          <ul className="min-h-0 divide-y overflow-y-auto overscroll-contain">
+            {items.map((item, index) => (
+              <li key={`${item.due_date}-${index}`} className="flex items-center justify-between gap-3 py-3">
+                <div className="min-w-0">
+                  <div className="break-words text-sm font-semibold">{item.name}</div>
+                  <time dateTime={item.due_date} className="text-xs text-muted-foreground">
+                    {item.due_date.replace(/-/g, '/')}
+                  </time>
+                </div>
+                <Amount value={item.amount} currency={currency} compact={false} bold />
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="py-4 text-sm text-muted-foreground">
+            {t(items == null ? 'budgets.reserveNoItems' : 'budgets.reserveEmpty')}
+          </p>
+        )}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm">
+          <span>{items == null ? t('budgets.reserveTotal') : t('budgets.reserveCount', { count: items.length })}</span>
+          <Amount value={total} currency={currency} compact={false} size="lg" bold />
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 /**
  * 单张预算卡片。total 类型多展示一行"剩余天数 · 日均可用"hint。
  */
@@ -374,7 +449,7 @@ function BudgetCard({
   used: number
   currency: string
   iconPreviewUrlByFileId?: Record<string, string>
-  summary: { daysRemaining: number; dailyAvailable: number } | null
+  summary: TotalSummary | null
   canManage: boolean
   onEdit: () => void
   onDelete: () => void
@@ -458,8 +533,20 @@ function BudgetCard({
         </span>
       </div>
 
-      {/* 总预算特有的"日均可用"hint */}
-      {isTotal && summary ? (
+      {isTotal && summary?.reserved != null && summary.disposable != null ? (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t pt-2 text-xs text-muted-foreground">
+          <ReserveDetails total={summary.reserved} items={summary.items}
+            period={summary.period} currency={currency} />
+          <span>{t('budgets.disposable')}{' '}
+            <Amount value={summary.disposable} currency={currency} bold
+              tone={summary.disposable < 0 ? 'negative' : 'default'} />
+          </span>
+        </div>
+      ) : null}
+      {isTotal && summary?.reserved === null ? (
+        <p role="status" className="mt-2 text-xs text-muted-foreground">{t('budgets.reserveUnavailable')}</p>
+      ) : null}
+      {isTotal && summary && summary.dailyAvailable !== null ? (
         <div className="mt-2 flex items-center justify-between rounded-md bg-muted/40 px-2 py-1.5 text-xs">
           <span className="text-muted-foreground">
             {t('budgets.daysRemaining').replace('{n}', String(summary.daysRemaining))}

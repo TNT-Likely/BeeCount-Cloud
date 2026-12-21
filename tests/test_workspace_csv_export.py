@@ -111,20 +111,20 @@ def _seed_basic(client, hdr, device_id, ledger_id, ledger_name="个人账本"):
         {
             "ledger_id": ledger_id, "entity_type": "category", "entity_sync_id": "cat-food",
             "action": "upsert", "updated_at": _iso(),
-            "payload": {"syncId": "cat-food", "categoryName": "餐饮", "kind": "expense", "level": 1},
+            "payload": {"syncId": "cat-food", "name": "餐饮", "kind": "expense", "level": 1},
         },
         {
             "ledger_id": ledger_id, "entity_type": "category", "entity_sync_id": "cat-lunch",
             "action": "upsert", "updated_at": _iso(),
             "payload": {
-                "syncId": "cat-lunch", "categoryName": "午餐", "kind": "expense",
+                "syncId": "cat-lunch", "name": "午餐", "kind": "expense",
                 "level": 2, "parentName": "餐饮",
             },
         },
         {
             "ledger_id": ledger_id, "entity_type": "category", "entity_sync_id": "cat-salary",
             "action": "upsert", "updated_at": _iso(),
-            "payload": {"syncId": "cat-salary", "categoryName": "工资", "kind": "income", "level": 1},
+            "payload": {"syncId": "cat-salary", "name": "工资", "kind": "income", "level": 1},
         },
         # expense(走子类 — Category 应是 餐饮,SubCategory 应是 午餐)
         {
@@ -424,7 +424,7 @@ def test_csv_escape_special_chars():
             {
                 "ledger_id": "lg-5e", "entity_type": "category", "entity_sync_id": "c1",
                 "action": "upsert", "updated_at": _iso(),
-                "payload": {"syncId": "c1", "categoryName": "其他", "kind": "expense", "level": 1},
+                "payload": {"syncId": "c1", "name": "其他", "kind": "expense", "level": 1},
             },
             {
                 "ledger_id": "lg-5e", "entity_type": "transaction", "entity_sync_id": "tx-esc",
@@ -551,7 +551,7 @@ def test_csv_tz_offset_local_time():
             {
                 "ledger_id": "lg-7", "entity_type": "category", "entity_sync_id": "c1",
                 "action": "upsert", "updated_at": _iso(),
-                "payload": {"syncId": "c1", "categoryName": "x", "kind": "expense", "level": 1},
+                "payload": {"syncId": "c1", "name": "x", "kind": "expense", "level": 1},
             },
             {
                 "ledger_id": "lg-7", "entity_type": "transaction", "entity_sync_id": "tx-tz",

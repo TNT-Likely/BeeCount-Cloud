@@ -12,6 +12,7 @@ from ...concurrency import lock_sync_writer
 from ...models import SyncOperationReceipt, TransactionMoveRetirement
 from ...recurring_handoff import check_mobile_push
 from ...schemas import SyncChangeOut, SyncPushItemResult
+from ...services.category_icon import ensure_material_category_icon
 from ...services.sync_health import observe_server_errors, record_failure, record_recovery
 from ...sync_applier import (
     CategoryIntegrityError,
@@ -243,29 +244,6 @@ async def _push_for_device(
             await run_in_threadpool(lock_ledger_for_materialize, db, ledger.id)
             locked_ids.add(ledger.id)
 
-        # issue #126: 分类 upsert 完整性校验（空名称 / 无父二级 / 无效父级引用一律拒绝,
-        # 避免脏数据覆盖服务端分类投影）。校验/规范化基于「与现有行合并后」的
-        # payload,兼容只带部分字段的局部更新;合法二级分类以服务端父分类真实名称
-        # 规范化 parentName。
-        if is_user_global and change.entity_type == "category" and change.action == "upsert":
-            merged_category = merge_with_existing_user(
-                db, "category", current_user.id, change.entity_sync_id,
-                dict(change.payload or {}),
-            )
-            try:
-                validate_category_upsert_payload(
-                    db, user_id=current_user.id,
-                    sync_id=change.entity_sync_id, merged=merged_category,
-                )
-            except CategoryIntegrityError as exc:
-                logger.warning(
-                    "sync.push.reject invalid category user=%s sync_id=%s reason=%s",
-                    current_user.id, change.entity_sync_id, exc,
-                )
-                receipt.reason = str(exc)
-                rejected += 1
-                continue
-
         # Clamp incoming updated_at to the server clock to neutralize client
         # clock skew. Without this, a mobile device whose local clock is ahead
         # of the server by minutes/hours will always win LWW against a legitimate
@@ -453,6 +431,45 @@ async def _push_for_device(
                 change.payload = {**_winner(db, latest_entity_change, ledger).payload, **patch}
 
         if is_user_global:
+            # issue #126: 分类 upsert 完整性校验与默认 Material 图标兜底。
+            # 必须在幂等回放（previous）、删除冲突（entity_deleted）、LWW 与
+            # legacy replay 全部判定之后执行，避免已删分类的局部更新或已确认的
+            # operation_id 重放被误拒；并将规范化字段回写进待持久化的 payload，
+            # 保持 SyncChange.payload_json、共享账本 WS 广播与 projection 一致。
+            if change.entity_type == "category" and change.action == "upsert":
+                raw_payload = dict(change.payload or {})
+                merged_category = merge_with_existing_user(
+                    db, "category", current_user.id, change.entity_sync_id, raw_payload,
+                )
+                try:
+                    validated_category = validate_category_upsert_payload(
+                        db,
+                        user_id=current_user.id,
+                        sync_id=change.entity_sync_id,
+                        merged=merged_category,
+                    )
+                except CategoryIntegrityError as exc:
+                    logger.warning(
+                        "sync.push.reject invalid category user=%s sync_id=%s reason=%s",
+                        current_user.id, change.entity_sync_id, exc,
+                    )
+                    receipt.reason = str(exc)
+                    rejected += 1
+                    continue
+                normalized_category = ensure_material_category_icon(validated_category)
+                updated_payload = dict(raw_payload)
+                if "name" in updated_payload:
+                    updated_payload["name"] = validated_category["name"]
+                if "kind" in updated_payload:
+                    updated_payload["kind"] = validated_category["kind"]
+                if "parentSyncId" in updated_payload or "parentName" in updated_payload:
+                    if validated_category.get("parentSyncId") is not None:
+                        updated_payload["parentSyncId"] = validated_category["parentSyncId"]
+                    if validated_category.get("parentName") is not None:
+                        updated_payload["parentName"] = validated_category["parentName"]
+                if normalized_category is not validated_category:
+                    updated_payload["icon"] = normalized_category["icon"]
+                change.payload = updated_payload
             row_change = SyncChange(
                 user_id=current_user.id,       # 真请求方
                 ledger_id=None,

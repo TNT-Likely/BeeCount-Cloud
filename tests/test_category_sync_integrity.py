@@ -72,15 +72,28 @@ def _register_and_token(
     return r.json()["access_token"]
 
 
-def _push(client, hdr, ledger_id, entity_type, sync_id, payload, *, action="upsert"):
+def _push(
+    client,
+    hdr,
+    ledger_id,
+    entity_type,
+    sync_id,
+    payload,
+    *,
+    action="upsert",
+    operation_id=None,
+    updated_at=None,
+):
     body = {
         "ledger_id": ledger_id,
         "entity_type": entity_type,
         "entity_sync_id": sync_id,
         "action": action,
-        "updated_at": _iso(),
+        "updated_at": updated_at or _iso(),
         "payload": payload,
     }
+    if operation_id is not None:
+        body["operation_id"] = operation_id
     r = client.post(
         "/api/v1/sync/push",
         headers=hdr,
@@ -236,6 +249,18 @@ def test_push_accepts_valid_level2_and_canonicalizes_parent_name():
         assert row.parent_sync_id == "cat_food"
         # 以服务端父分类真实名称规范化 parentName
         assert row.parent_name == "餐饮"
+        with Session() as db:
+            chg = db.scalar(
+                select(SyncChange)
+                .where(
+                    SyncChange.entity_type == "category",
+                    SyncChange.entity_sync_id == "cat_delivery",
+                )
+                .order_by(SyncChange.change_id.desc())
+            )
+            assert chg is not None
+            assert chg.payload_json["parentSyncId"] == "cat_food"
+            assert chg.payload_json["parentName"] == "餐饮"
     finally:
         app.dependency_overrides.clear()
 
@@ -322,5 +347,163 @@ def test_apply_layer_skips_invalid_category_change():
                 )
             )
             assert row is None
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_push_rejects_self_parent_category():
+    client, Session = _make_client()
+    try:
+        tok = _register_and_token(client, "cat-self@t.com", device_id="d-app", client_type="app")
+        hdr = {"Authorization": f"Bearer {tok}"}
+        assert _push(
+            client, hdr, "lg1", "category", "cat_food",
+            {"syncId": "cat_food", "name": "餐饮", "kind": "expense", "level": 1},
+        )["accepted"] == 1
+        res = _push(
+            client, hdr, "lg1", "category", "cat_food",
+            {
+                "syncId": "cat_food", "name": "餐饮", "kind": "expense", "level": 2,
+                "parentSyncId": "cat_food",
+            },
+        )
+        assert res["accepted"] == 0, res
+        assert res["rejected"] == 1, res
+        assert res["results"][0]["reason"] == "invalid_category_parent"
+        row = _category_row(Session, "cat_food")
+        assert row is not None and row.level == 1 and row.parent_sync_id is None
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_push_rejects_demoting_or_retyping_parent_with_children():
+    client, Session = _make_client()
+    try:
+        tok = _register_and_token(client, "cat-haschild@t.com", device_id="d-app", client_type="app")
+        hdr = {"Authorization": f"Bearer {tok}"}
+        assert _push(
+            client, hdr, "lg1", "category", "cat_food",
+            {"syncId": "cat_food", "name": "餐饮", "kind": "expense", "level": 1},
+        )["accepted"] == 1
+        assert _push(
+            client, hdr, "lg1", "category", "cat_other",
+            {"syncId": "cat_other", "name": "生活", "kind": "expense", "level": 1},
+        )["accepted"] == 1
+        assert _push(
+            client, hdr, "lg1", "category", "cat_delivery",
+            {
+                "syncId": "cat_delivery", "name": "外卖", "kind": "expense", "level": 2,
+                "parentSyncId": "cat_food",
+            },
+        )["accepted"] == 1
+
+        demote = _push(
+            client, hdr, "lg1", "category", "cat_food",
+            {
+                "syncId": "cat_food", "name": "餐饮", "kind": "expense", "level": 2,
+                "parentSyncId": "cat_other",
+            },
+        )
+        assert demote["accepted"] == 0 and demote["results"][0]["reason"] == "invalid_category_parent"
+
+        retype = _push(
+            client, hdr, "lg1", "category", "cat_food",
+            {"syncId": "cat_food", "name": "餐饮", "kind": "income", "level": 1},
+        )
+        assert retype["accepted"] == 0 and retype["results"][0]["reason"] == "invalid_category_parent"
+
+        row = _category_row(Session, "cat_food")
+        assert row is not None and row.level == 1 and row.kind == "expense"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_push_rejects_invalid_level_kind_and_level1_with_parent():
+    client, Session = _make_client()
+    try:
+        tok = _register_and_token(client, "cat-bounds@t.com", device_id="d-app", client_type="app")
+        hdr = {"Authorization": f"Bearer {tok}"}
+        cases = [
+            ("cat_lvl3", {"syncId": "cat_lvl3", "name": "三级", "kind": "expense", "level": 3}, "invalid_category_level"),
+            ("cat_lvl_bool", {"syncId": "cat_lvl_bool", "name": "布尔", "kind": "expense", "level": True}, "invalid_category_level"),
+            ("cat_bad_kind", {"syncId": "cat_bad_kind", "name": "坏类型", "kind": "bogus", "level": 1}, "invalid_category_kind"),
+            (
+                "cat_lvl1_parent",
+                {"syncId": "cat_lvl1_parent", "name": "一级带父", "kind": "expense", "level": 1, "parentSyncId": "missing"},
+                "invalid_category_parent",
+            ),
+        ]
+        for sync_id, payload, expected_reason in cases:
+            res = _push(client, hdr, "lg1", "category", sync_id, payload)
+            assert res["accepted"] == 0, res
+            assert res["results"][0]["reason"] == expected_reason, res
+            assert _category_row(Session, sync_id) is None
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_push_deleted_category_partial_update_still_returns_entity_deleted_conflict():
+    client, _ = _make_client()
+    try:
+        tok = _register_and_token(client, "cat-del-conflict@t.com", device_id="d-app", client_type="app")
+        hdr = {"Authorization": f"Bearer {tok}"}
+        assert _push(
+            client, hdr, "lg1", "category", "cat_del",
+            {"syncId": "cat_del", "name": "餐饮", "kind": "expense", "level": 1},
+        )["accepted"] == 1
+        assert _push(
+            client, hdr, "lg1", "category", "cat_del",
+            {}, action="delete",
+        )["accepted"] == 1
+
+        # 已删分类的局部更新（无 name）必须走 entity_deleted 冲突并带 winner，
+        # 不能被提前拦截成 invalid_category_name。
+        res = _push(
+            client, hdr, "lg1", "category", "cat_del",
+            {"syncId": "cat_del", "icon": "restaurant"},
+        )
+        assert res["accepted"] == 0, res
+        assert res["conflict_count"] == 1, res
+        assert res["results"][0]["status"] == "conflict", res
+        assert res["results"][0]["reason"] == "entity_deleted", res
+        assert res["results"][0]["winner"] is not None, res
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_push_operation_id_replay_succeeds_after_parent_deleted():
+    client, _ = _make_client()
+    try:
+        tok = _register_and_token(client, "cat-op-replay@t.com", device_id="d-app", client_type="app")
+        hdr = {"Authorization": f"Bearer {tok}"}
+        assert _push(
+            client, hdr, "lg1", "category", "cat_food",
+            {"syncId": "cat_food", "name": "餐饮", "kind": "expense", "level": 1},
+        )["accepted"] == 1
+        first = _push(
+            client, hdr, "lg1", "category", "cat_delivery",
+            {
+                "syncId": "cat_delivery", "name": "外卖", "kind": "expense", "level": 2,
+                "parentSyncId": "cat_food",
+            },
+            operation_id="op-create-child-1",
+        )
+        assert first["accepted"] == 1, first
+        first_change_id = first["results"][0]["change_id"]
+
+        # 父分类随后被删；客户端超时重放原 operation_id 仍必须返回原 accepted 回执
+        assert _push(client, hdr, "lg1", "category", "cat_food", {}, action="delete")["accepted"] == 1
+        replay = _push(
+            client, hdr, "lg1", "category", "cat_delivery",
+            {
+                "syncId": "cat_delivery", "name": "外卖", "kind": "expense", "level": 2,
+                "parentSyncId": "cat_food",
+            },
+            operation_id="op-create-child-1",
+        )
+        assert replay["accepted"] == 1, replay
+        assert replay["rejected"] == 0, replay
+        assert replay["results"][0]["status"] == "accepted", replay
+        assert replay["results"][0]["change_id"] == first_change_id
     finally:
         app.dependency_overrides.clear()

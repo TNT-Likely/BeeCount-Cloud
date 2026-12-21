@@ -171,6 +171,47 @@ def test_search_empty_query_returns_empty(monkeypatch) -> None:
         app.dependency_overrides.clear()
 
 
+def test_search_same_second_tie_breaks_by_sync_id(monkeypatch) -> None:
+    """同秒并列交易按 (happened_at DESC, sync_id DESC) 稳定排序。
+
+    修复前 search 只按 happened_at 排序，同秒并列时返回顺序取决于数据库行序；
+    补上与 list_transactions 一致的 sync_id DESC 次级键后顺序确定。
+    """
+    from datetime import datetime, timezone
+
+    from src.models import Ledger, ReadTxProjection
+
+    client, session_maker = _make_client_and_engine(monkeypatch)
+    try:
+        u = _register(client, email="search-tie@example.com")
+        token = u["access_token"]
+        ledger_ext_id = _make_ledger(client, token, "Tie")
+        user = _fetch_user(session_maker, "search-tie@example.com")
+
+        ts = datetime(2026, 5, 2, 3, 30, 0, tzinfo=timezone.utc)
+        with session_maker() as db:
+            ledger = db.scalar(select(Ledger).where(Ledger.external_id == ledger_ext_id))
+            assert ledger is not None
+            # 先插 sync_id 较小的一笔：只按 happened_at 排序时 SQLite 按插入/行序
+            # 会先返回 tie-a；补上 sync_id DESC 后应稳定返回 tie-b 在前。
+            db.add_all([
+                ReadTxProjection(
+                    ledger_id=ledger.id, sync_id="tie-a", user_id=user.id,
+                    tx_type="expense", amount=38.0, happened_at=ts, note="同秒并列",
+                ),
+                ReadTxProjection(
+                    ledger_id=ledger.id, sync_id="tie-b", user_id=user.id,
+                    tx_type="expense", amount=12.5, happened_at=ts, note="同秒并列",
+                ),
+            ])
+            db.commit()
+
+        out = read_tools.search(user, q="同秒并列")
+        assert [item["sync_id"] for item in out] == ["tie-b", "tie-a"]
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_merge_default_tag_dedupes_and_preserves_order() -> None:
     """单元层校验 MCP 默认标签合并逻辑 — 不需要 DB。"""
     from src.mcp.tools.write_tools import _MCP_DEFAULT_TAG, _merge_default_tag
