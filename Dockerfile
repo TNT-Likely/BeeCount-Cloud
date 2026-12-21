@@ -73,6 +73,10 @@ COPY src /app/src
 COPY server.py /app/server.py
 COPY scripts /app/scripts
 
+# 许可协议与第三方组件声明（AGPL-3.0-only 随镜像附带）
+COPY LICENSE /app/LICENSE
+COPY THIRD-PARTY-NOTICES.md /app/THIRD-PARTY-NOTICES.md
+
 # 静态资源（前端构建产物）
 COPY --from=frontend-builder /workspace/frontend/apps/web/dist /app/static
 
@@ -97,6 +101,10 @@ ENV APP_ENV=production \
 
 # 记下版本号便于排查
 RUN echo "${VERSION}" > /app/VERSION
+
+LABEL org.opencontainers.image.title="BeeCount-Cloud" \
+      org.opencontainers.image.source="https://github.com/TNT-Likely/BeeCount-Cloud" \
+      org.opencontainers.image.licenses="AGPL-3.0-only"
 
 # 默认时区(docker run 可通过 -e TZ=... 覆盖)。
 # APScheduler 通过 tzlocal 自动从 TZ env 读取,镜像里 tzdata 已装,

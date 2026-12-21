@@ -1,7 +1,7 @@
 # BeeCount Cloud &nbsp; [简体中文](./README.md)
 
 [![Docker Pulls](https://img.shields.io/docker/pulls/sunxiao0721/beecount-cloud)](https://hub.docker.com/r/sunxiao0721/beecount-cloud)
-[![License](https://img.shields.io/badge/license-BSL-blue)](./LICENSE_EN)
+[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](./LICENSE)
 
 [🌐 Website](https://count.beejz.com/en/) · [📖 Docs](https://count.beejz.com/en/docs/intro) · [💝 Donate](#-donate) · [🤝 Business](mailto:sunxiaoyes@outlook.com?subject=BeeCount%20Business%20Inquiry)
 
@@ -397,7 +397,7 @@ Thank you to everyone who supports the projects. See the [App supporter list](ht
 
 ## 🤝 Business Inquiries
 
-For commercial licensing, deployment assistance, custom development, or partnerships, email us with a brief description of your needs and use case.
+For commercial license exceptions (e.g., closed-source modifications or OEM integration), deployment assistance, custom development, or partnerships, email us with a brief description of your needs and use case.
 
 **[📧 sunxiaoyes@outlook.com](mailto:sunxiaoyes@outlook.com?subject=BeeCount%20Business%20Inquiry)**
 
@@ -405,23 +405,25 @@ For commercial licensing, deployment assistance, custom development, or partners
 
 ## 📄 License
 
-This project uses the **Business Source License (BSL)**.
+Copyright (c) 2024-2026 sunxiao (GitHub: TNT-Likely)
 
-| Use Case | License |
+The **BeeCount Cloud server and Web console** in this repository are licensed under the **GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)**. See [LICENSE](./LICENSE) for the full license text. Third-party dependencies and bundled image tools remain under their own licenses (see [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md)).
+
+| Use Case | Terms |
 |---|---|
-| ✅ **Personal self-hosting** | Completely free |
-| ✅ **Learning / research** | Completely free |
-| ✅ **Open-source contribution** | Welcome |
-| ❌ **Commercial use** | Requires paid license |
+| ✅ **Personal / family / commercial self-hosting** | Free to run and modify; you may also legally operate paid hosting or SaaS |
+| ✅ **Open-source modification & redistribution** | Permitted under `AGPL-3.0-only`, keeping copyright and license notices intact |
+| ⚠️ **Remote network interaction (Section 13)** | If you modify the software and allow remote users to interact with it over a network, you must prominently offer all interacting users free access to the Corresponding Source of your modified version (upstreaming to this repository is not required) |
+| 💼 **Closed-source / OEM commercial exception** | If your use case cannot satisfy AGPL-3.0 source obligations (e.g., proprietary modifications, white-labeling, or OEM embedding), contact the copyright holder for a written commercial license exception |
 
-**What counts as commercial use**:
+**Scope & Effective Version**:
 
-- Operating BeeCount Cloud as a commercial SaaS for customers
-- Deploying in a for-profit organization
-- Providing paid cloud services based on this software
-- Reselling or integrating into a paid product
+- **Effective version**: `AGPL-3.0-only` applies to commits adopting this license and releases after `1.12.0`. Releases `1.12.0` and earlier remain governed by the license included with those versions, and any previously executed written commercial license agreements remain in force under their original terms.
+- **Corresponding Source**: Source archives for each release are freely available from [GitHub Releases](https://github.com/TNT-Likely/BeeCount-Cloud/releases) and the corresponding version tags.
+- **Mobile App licensed separately**: The [BeeCount mobile app](https://github.com/TNT-Likely/BeeCount) is licensed separately and is not covered by this repository's `AGPL-3.0-only` license.
+- **Trademarks & operator attribution**: The `BeeCount` / `蜜蜂记账` names and related marks are managed separately by the copyright holder. Third-party operators hosting services based on this software must clearly identify themselves so users do not mistake them for an official service.
 
-For commercial licensing, contact via [GitHub Issues](https://github.com/TNT-Likely/BeeCount-Cloud/issues). See [LICENSE](./LICENSE_EN).
+For commercial license exceptions, email [sunxiaoyes@outlook.com](mailto:sunxiaoyes@outlook.com?subject=BeeCount%20Cloud%20Commercial%20License%20Inquiry).
 
 ---
 

@@ -1,7 +1,7 @@
 # BeeCount Cloud &nbsp; [English](./README.en.md)
 
 [![Docker Pulls](https://img.shields.io/docker/pulls/sunxiao0721/beecount-cloud)](https://hub.docker.com/r/sunxiao0721/beecount-cloud)
-[![License](https://img.shields.io/badge/license-BSL-blue)](./LICENSE)
+[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](./LICENSE)
 
 [🌐 官网](https://count.beejz.com) · [📖 文档](https://count.beejz.com/docs/intro) · [💝 捐赠](#-捐赠支持) · [🤝 商务合作](mailto:sunxiaoyes@outlook.com?subject=BeeCount%20Business%20Inquiry)
 
@@ -396,7 +396,7 @@ BeeCount 和 BeeCount Cloud 由同一作者维护。如果这些项目对你有�
 
 ## 🤝 商务合作
 
-欢迎商业授权、部署协助、定制开发与合作咨询。请邮件联系,并简要说明你的需求与使用场景。
+欢迎商业例外授权（闭源修改 / OEM 集成等需求）、部署协助、定制开发与合作咨询。请邮件联系,并简要说明你的需求与使用场景。
 
 **[📧 sunxiaoyes@outlook.com](mailto:sunxiaoyes@outlook.com?subject=BeeCount%20Business%20Inquiry)**
 
@@ -404,23 +404,25 @@ BeeCount 和 BeeCount Cloud 由同一作者维护。如果这些项目对你有�
 
 ## 📄 许可证
 
-本项目采用 **商业源代码许可证(Business Source License,BSL)**。
+Copyright (c) 2024-2026 sunxiao (GitHub: TNT-Likely)
 
-| 用途 | 许可 |
+本仓库内的 **BeeCount Cloud 服务端与 Web 管理端**采用 **GNU Affero General Public License v3.0 only（`AGPL-3.0-only`）**，完整协议正文见 [LICENSE](./LICENSE)；第三方组件及镜像附带工具按各自许可执行（见 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md)）。
+
+| 场景 | 说明 |
 |---|---|
-| ✅ **个人自部署** | 完全免费 |
-| ✅ **学习研究** | 完全免费 |
-| ✅ **开源贡献** | 欢迎参与 |
-| ❌ **商业使用** | 需要付费授权 |
+| ✅ **个人 / 家庭 / 企业自部署** | 免费使用与修改，可自建同步服务，也可依法提供收费托管或 SaaS 服务 |
+| ✅ **开源修改与再分发** | 允许修改与再分发，衍生作品须同样以 `AGPL-3.0-only` 授权并保留版权与许可声明 |
+| ⚠️ **网络交互源码义务（第 13 条）** | 修改本软件并通过网络向远程用户提供交互时，须显著向所有交互用户免费提供该修改版本对应的完整源代码（无需向本仓库回传） |
+| 💼 **闭源 / OEM 商业例外** | 如需在无法履行 AGPL-3.0 开源义务的场景下闭源修改、白标或商业集成，请联系著作权人洽谈书面商业例外授权 |
 
-**什么算商业使用**:
+**边界与生效说明**：
 
-- 把 BeeCount Cloud 作为商业 SaaS 提供给客户
-- 在盈利性组织中部署使用
-- 基于本软件提供付费云服务
-- 转售或集成到付费产品里
+- **生效版本**：`AGPL-3.0-only` 适用于 `1.12.0` 之后的正式发布版本及采用本许可的提交；`1.12.0` 及此前已发布版本按各自发布时随附的许可条款执行，已签署的书面商业授权合同继续按原合同履行。
+- **对应源码获取**：各正式版本的对应源码归档均可通过 [GitHub Releases](https://github.com/TNT-Likely/BeeCount-Cloud/releases) 及对应版本 tag 免费获取。
+- **移动端独立许可**：[BeeCount 移动端 App](https://github.com/TNT-Likely/BeeCount) 单独许可，不受本仓库 `AGPL-3.0-only` 变更影响。
+- **商标与运营方标识**：`BeeCount` / `蜜蜂记账` 名称及相关标识由著作权人独立管理。第三方基于本项目运营服务时，请清楚标明实际运营方，避免用户误认为官方服务。
 
-如需商业授权,请通过 [GitHub Issues](https://github.com/TNT-Likely/BeeCount-Cloud/issues) 联系。详见 [LICENSE](./LICENSE)。
+如需洽谈书面商业例外授权，请发邮件至 [sunxiaoyes@outlook.com](mailto:sunxiaoyes@outlook.com?subject=BeeCount%20Cloud%20Commercial%20License%20Inquiry)。
 
 ---
 
