@@ -18,6 +18,7 @@ import { Amount, CategoryIcon, categoryParent, periodLabel, TransactionList } fr
 import { ArrowLeft, ArrowRight, ChevronRight, Edit3, TrendingDown, TrendingUp } from 'lucide-react'
 
 import { useAuth } from '../../context/AuthContext'
+import { useShowTransactionTime } from '../../hooks/useShowTransactionTime'
 import { formatCompactTick } from '../../i18n/format'
 import type { DetailScope } from '../../lib/txDialogEvents'
 import { DetailScopeToggle } from './DetailScopeToggle'
@@ -132,6 +133,7 @@ export function CategoryDetailDialog({
   const chinese = locale.startsWith('zh')
   const { profileMe } = useAuth()
   const noteDisplayMode = profileMe?.appearance?.note_display_mode ?? 'category'
+  const showTransactionTime = useShowTransactionTime()
 
   const tagColorByName = useMemo(() => {
     const map = new Map<string, string | null>()
@@ -518,6 +520,7 @@ export function CategoryDetailDialog({
                 emptyDescription={t('detail.category.empty.desc')}
                 showLedger={scope === 'all'}
                 noteDisplayMode={noteDisplayMode}
+                showTransactionTime={showTransactionTime}
               />
             </div>
 

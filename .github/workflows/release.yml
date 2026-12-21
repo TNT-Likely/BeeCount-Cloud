@@ -126,6 +126,7 @@ jobs:
             org.opencontainers.image.title=BeeCount-Cloud
             org.opencontainers.image.version=${{ steps.vars.outputs.version }}
             org.opencontainers.image.source=${{ github.repositoryUrl }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
 
       - name: Build and push
         uses: docker/build-push-action@v6
@@ -188,6 +189,10 @@ jobs:
             echo "## Docker"
             echo "- $IMAGE_NAME:$current"
             echo "- $IMAGE_NAME:latest"
+            echo ""
+            echo "## License & Source"
+            echo "- License: GNU AGPL-3.0-only (https://github.com/$repo/blob/$current/LICENSE)"
+            echo "- Corresponding Source: https://github.com/$repo/archive/refs/tags/$current.tar.gz"
             echo ""
             echo "## Commits"
             if [[ -n "$prev" ]]; then

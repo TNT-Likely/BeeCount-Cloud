@@ -12,6 +12,7 @@ from ...concurrency import lock_sync_writer
 from ...models import SyncOperationReceipt, TransactionMoveRetirement
 from ...recurring_handoff import check_mobile_push
 from ...schemas import SyncChangeOut, SyncPushItemResult
+from ...services.category_icon import ensure_material_category_icon
 from ...services.sync_health import observe_server_errors, record_failure, record_recovery
 from ...sync_applier import merge_with_existing, merge_with_existing_user
 from ._shared import (
@@ -425,6 +426,20 @@ async def _push_for_device(
                 change.payload = {**_winner(db, latest_entity_change, ledger).payload, **patch}
 
         if is_user_global:
+            # Material 分类写入事件流前兜底非空图标（合并既有行后再判断，避免局部
+            # 更新覆盖已有图标，也不改动 custom / community 图标）。确保写入
+            # SyncChange.payload_json 与共享账本 WS 广播的均不带空 icon。
+            if (
+                change.entity_type == "category"
+                and change.action == "upsert"
+                and isinstance(change.payload, dict)
+            ):
+                merged_category = merge_with_existing_user(
+                    db, "category", current_user.id, change.entity_sync_id, change.payload,
+                )
+                normalized_category = ensure_material_category_icon(merged_category)
+                if normalized_category is not merged_category:
+                    change.payload = {**change.payload, "icon": normalized_category["icon"]}
             row_change = SyncChange(
                 user_id=current_user.id,       # 真请求方
                 ledger_id=None,

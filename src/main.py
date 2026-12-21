@@ -138,6 +138,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Retry-After"],
 )
 
 
@@ -275,7 +276,7 @@ async def _stop_rag_index_refresh() -> None:  # noqa: B008
     if task is not None and not task.done():
         task.cancel()
 
-_static_dir = Path(settings.web_static_dir)
+_static_dir = Path(settings.web_static_dir).resolve()
 
 if _static_dir.exists():
     _index_file = _static_dir / "index.html"
@@ -292,8 +293,18 @@ if _static_dir.exists():
         if full_path.startswith(protected_prefixes):
             raise HTTPException(status_code=404, detail="Not found")
 
-        target = _static_dir / full_path
-        if target.exists() and target.is_file():
+        # full_path 是 percent-decode 之后、**未规范化**的请求路径:可能带 `..` / `.`
+        # 段,也可能以 `/` 开头(pathlib 遇到绝对路径会直接丢弃左侧的 _static_dir)。
+        # 必须先 resolve 再做目录边界校验,否则未登录即可读取 web root 之外的任意
+        # 文件(容器内即 /data 下的数据库、.jwt_secret、.initial_admin_password)。
+        target: Path | None
+        try:
+            target = (_static_dir / full_path).resolve()
+        except (OSError, RuntimeError, ValueError):  # 符号链接循环 / 空字节等
+            target = None
+        if target is None or not target.is_relative_to(_static_dir):
+            raise HTTPException(status_code=404, detail="Not found")
+        if target.is_file():
             return FileResponse(target)
         if _index_file.exists():
             return FileResponse(_index_file)

@@ -33,6 +33,7 @@ from .models import (
     UserExchangeRateProjection,
     UserTagProjection,
 )
+from .services.category_icon import ensure_material_category_icon
 from .transaction_normalization import normalize_transaction_accounts
 
 logger = logging.getLogger(__name__)
@@ -742,7 +743,7 @@ def rebuild_from_snapshot(
                 db,
                 user_id=user_id,
                 source_change_id=source_change_id,
-                payload=item,
+                payload=ensure_material_category_icon(item),
             )
     for item in snapshot.get("tags") or []:
         if isinstance(item, dict):

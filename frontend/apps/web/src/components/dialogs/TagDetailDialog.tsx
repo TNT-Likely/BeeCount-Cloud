@@ -10,6 +10,7 @@ import {
 import { TransactionList } from '@beecount/web-features'
 
 import { useAuth } from '../../context/AuthContext'
+import { useShowTransactionTime } from '../../hooks/useShowTransactionTime'
 import type { DetailScope } from '../../lib/txDialogEvents'
 import { DetailScopeToggle } from './DetailScopeToggle'
 
@@ -54,6 +55,7 @@ export function TagDetailDialog({
   const t = useT()
   const { profileMe } = useAuth()
   const noteDisplayMode = profileMe?.appearance?.note_display_mode ?? 'category'
+  const showTransactionTime = useShowTransactionTime()
   const stats = tag ? tagStatsById[tag.id] : null
   return (
     <Dialog open={Boolean(tag)} onOpenChange={(open) => !open && onClose()}>
@@ -104,6 +106,7 @@ export function TagDetailDialog({
                 emptyDescription={t('transactions.empty.forTag.desc')}
                 showLedger={scope === 'all'}
                 noteDisplayMode={noteDisplayMode}
+                showTransactionTime={showTransactionTime}
               />
             </div>
           </div>

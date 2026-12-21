@@ -36,6 +36,12 @@ import { TagPickerDialog } from '../components/TagPickerDialog'
 import { TransactionList } from '../components/TransactionList'
 import { useSingleFlight } from '../lib/singleFlight'
 import { tagTextColorOn } from '../lib/tagColorPalette'
+import {
+  TRANSACTION_TIME_MIN_LOCAL,
+  datetimeLocalToIso,
+  isAfterDatetimeLocal,
+  isoToDatetimeLocal,
+} from '../lib/transactionTime'
 import type { TxForm } from '../forms'
 
 type TransactionsPanelProps = {
@@ -96,6 +102,9 @@ type TransactionsPanelProps = {
   currentUserId?: string | null
   /** 备注显示方式,透传到 TransactionList。默认 'category'。 */
   noteDisplayMode?: 'category' | 'note'
+  /** 「显示交易时间」偏好:开启 → 列表行显示 `YYYY-MM-DD HH:mm:ss`;关闭(默认)→
+   *  只显示日期 `YYYY-MM-DD`。透传到 TransactionList,详情弹窗不受影响。 */
+  showTransactionTime?: boolean
 }
 
 type AttachmentCarouselCellProps = {
@@ -275,11 +284,17 @@ export function TransactionsPanel({
   onToggleSelect,
   showCreator = false,
   currentUserId,
-  noteDisplayMode = 'category'
+  noteDisplayMode = 'category',
+  showTransactionTime = false
 }: TransactionsPanelProps) {
   const t = useT()
   const open = dialogOpen
   const setOpen = (next: boolean) => { if (!saving) onDialogOpenChange(next) }
+  // #166:时间控件选不到未来时间 —— 上限定格在弹窗打开时刻。
+  const openedAtLocal = useOpenedAtLocal(open)
+  // 进入时间控件时的表单值。键入是逐位进行的(例如在年份段键入 2027,中途会出现
+  // 0002 / 0020 这些进行中的值),一旦最终越界被丢弃,要回到的是这个值而不是中途值。
+  const timeEditBaseRef = useRef<string | null>(null)
   const [selectingImages, setSelectingImages] = useState(false)
   const attachmentEditor = useRef<TransactionAttachmentEditorHandle>(null)
   const [categoryPickerOpen, setCategoryPickerOpen] = useState(false)
@@ -408,6 +423,7 @@ export function TransactionsPanel({
             showCreator={showCreator}
             currentUserId={currentUserId}
             noteDisplayMode={noteDisplayMode}
+            showTransactionTime={showTransactionTime}
             canManage={canWrite}
             onEdit={(row) => {
               onEdit(row)
@@ -496,16 +512,36 @@ export function TransactionsPanel({
             </div>
             <div className="space-y-1">
               <Label>{t('transactions.table.time')}</Label>
+              {/* #166:step=1 才能输入 / 回显到秒(step=60 时浏览器把控件值的秒抹成
+                  00,来自 App 的秒一经编辑就丢)。max = 弹窗打开时刻,选择器里选不到
+                  未来;键盘硬输越界时浏览器只标红不拦 onChange,所以在 onChange 里
+                  再 clamp 一次。 */}
               <Input
                 type="datetime-local"
-                step={60}
+                step={1}
+                min={TRANSACTION_TIME_MIN_LOCAL}
+                max={openedAtLocal ?? undefined}
                 value={isoToDatetimeLocal(form.happened_at)}
-                onChange={(e) =>
+                onFocus={() => {
+                  timeEditBaseRef.current = form.happened_at
+                }}
+                onChange={(e) => {
+                  const next = e.target.value
+                  if (isAfterDatetimeLocal(next, openedAtLocal)) {
+                    // 越界:丢弃这次编辑,回到进入时间控件时的值。没拿到焦点事件就退回
+                    // 当前表单值。DOM 里已经是越界值,受控值不变时不会重渲染,必须手动写回。
+                    const original = timeEditBaseRef.current ?? form.happened_at
+                    e.target.value = isoToDatetimeLocal(original)
+                    if (original !== form.happened_at) {
+                      onFormChange({ ...form, happened_at: original })
+                    }
+                    return
+                  }
                   onFormChange({
                     ...form,
-                    happened_at: datetimeLocalToIso(e.target.value, form.happened_at)
+                    happened_at: datetimeLocalToIso(next, form.happened_at)
                   })
-                }
+                }}
               />
             </div>
             <div className="space-y-1">
@@ -810,26 +846,19 @@ export function TransactionsPanel({
 }
 
 /**
- * 把后端 ISO 时间（可能带 Z / 毫秒 / 时区 offset）转成 `<input type="datetime-local">`
- * 期望的 `YYYY-MM-DDTHH:mm` 字符串。用本地时区展示，避免用户看到的时间跟记录
- * 时间错位一个时区。
+ * 弹窗每次打开时定格「打开时刻」(datetime-local 的本地字符串,精确到秒),作为时间
+ * 控件的上限 —— 选不到未来时间,对齐 App 记账转盘的 `maxDate: DateTime.now()`。
+ * 弹窗开着期间不随时间推进(App 同样是打开即定格);关闭时清空。
+ *
+ * 用「渲染期间调整 state」而不是 ref:首帧就要拿到定格值,否则刚打开的那一帧 max
+ * 还是上一次的旧值。
  */
-function isoToDatetimeLocal(iso: string): string {
-  if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
-
-/**
- * datetime-local 返回的本地时间字符串反序列化成后端想要的 ISO。保留原 value
- * 的秒与时区（避免用户只改了分钟却把秒抹 0 + 跨时区）。
- */
-function datetimeLocalToIso(local: string, fallback: string): string {
-  if (!local) return fallback
-  // `new Date('2026-04-17T23:32')` 会按本地时区解析；toISOString() 再转 UTC。
-  const d = new Date(local)
-  if (Number.isNaN(d.getTime())) return fallback
-  return d.toISOString()
+function useOpenedAtLocal(open: boolean): string | null {
+  const [openedAt, setOpenedAt] = useState<string | null>(null)
+  const [wasOpen, setWasOpen] = useState(false)
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    setOpenedAt(open ? isoToDatetimeLocal(new Date().toISOString()) : null)
+  }
+  return openedAt
 }

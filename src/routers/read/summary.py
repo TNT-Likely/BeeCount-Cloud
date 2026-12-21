@@ -18,7 +18,8 @@ def get_summary(
         ledger_external_id=ledger_id,
         is_admin=is_admin,
     )
-    tx_count, income_total, expense_total, balance_all, latest_happened_at = _projection_totals(db, ledger.id)
+    tx_count, income_total, expense_total, balance_all, latest_happened_at = (
+        _projection_totals(db, ledger.id, ledger.currency))
 
     return ReadSummaryOut(
         ledger_id=ledger_id,

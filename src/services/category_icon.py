@@ -36,6 +36,8 @@ Flutter 侧更新 `getCategoryIconByName` 时必须同步本模块。理想状�
 
 from __future__ import annotations
 
+from typing import Any
+
 # Flutter `CategoryService.getCategoryIcon` switch 里返回值跟 case 名不一致的条目
 # (lib/services/data/category_service.dart 的 case-return 不一致分支)。stored
 # 值自身不是 Material Symbols 名,要转成 Flutter 渲染用的 Icons 名再给字体。
@@ -248,3 +250,34 @@ def needs_backfill(stored_icon: str | None) -> bool:
     的初始默认值,表示"用户显式或默认选择了 category 图标",我们不强行覆盖。
     """
     return stored_icon is None or not stored_icon.strip()
+
+
+def is_material_icon_type(icon_type: object) -> bool:
+    """判断分类图标类型是否为 Material 模式（None / 空串 / 'material'）。
+
+    custom（自定义图片）和 community（社区图标）不依赖 Material 图标名，
+    不应按分类名称强填 icon。
+    """
+    if icon_type is None:
+        return True
+    if not isinstance(icon_type, str):
+        return False
+    return icon_type.strip().lower() in ("", "material")
+
+
+def ensure_material_category_icon(payload: dict[str, Any]) -> dict[str, Any]:
+    """确保 Material 模式的分类 payload 带有非空 icon。
+
+    - custom / community 等非 Material 类型原样返回；
+    - 已有非空字符串 icon（包括显式的 `'category'`）原样返回；
+    - 其余情况按分类名通过 `resolve_icon_by_name` 补齐默认 Material 图标，
+      防止新的 `icon: null` 事件继续写入 `sync_changes` 或投影表。
+    """
+    if not is_material_icon_type(payload.get("iconType")):
+        return payload
+    icon = payload.get("icon")
+    if isinstance(icon, str) and icon.strip():
+        return payload
+    raw_name = payload.get("name")
+    name = raw_name if isinstance(raw_name, str) else None
+    return {**payload, "icon": resolve_icon_by_name(name)}

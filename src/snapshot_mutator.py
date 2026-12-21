@@ -6,6 +6,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from .services.category_icon import ensure_material_category_icon
 from .transaction_normalization import normalize_transaction_accounts
 
 logger = logging.getLogger(__name__)
@@ -668,6 +669,7 @@ def create_category(snapshot: dict, payload: dict) -> tuple[dict, str]:
         "iconCloudFileId": payload.get("icon_cloud_file_id"),
         "iconCloudSha256": payload.get("icon_cloud_sha256"),
     }
+    category = ensure_material_category_icon(category)
     _set_category_parent(categories, category, payload, creating=True)
     _mark_entity_actor(category, payload, create=True)
     categories.append(category)
@@ -709,6 +711,9 @@ def update_category(snapshot: dict, category_id: str, payload: dict) -> dict:
             category[snapshot_key] = payload.get(req_key)
 
     _set_category_parent(categories, category, payload)
+    normalized_icon = ensure_material_category_icon(category)
+    if normalized_icon is not category:
+        category["icon"] = normalized_icon["icon"]
 
     new_name = str(category.get("name") or "").strip()
     new_kind = str(category.get("kind") or "").strip()

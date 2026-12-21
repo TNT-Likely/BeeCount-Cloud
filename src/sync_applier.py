@@ -55,7 +55,7 @@ from .models import (
     UserExchangeRateProjection,
     UserTagProjection,
 )
-from .services.category_icon import resolve_icon_by_name
+from .services.category_icon import ensure_material_category_icon
 from .time_utils import as_utc
 
 
@@ -692,14 +692,10 @@ def apply_user_change_to_projection(
         merged = merge_with_existing_user(
             db, change.entity_type, user_id, sync_id, payload,
         )
-        # 分类 icon 兜底:老 App(Flutter 3.0 及之前)可能推空 icon 的 category。
-        # 写进 projection 前按分类名字 byName 推一次,跟 alembic 0002 backfill
-        # 对齐,避免 web 端继续看到兜底图。Flutter 3.0.1 做完 write-time
-        # migration 后这段可以退役。
-        if change.entity_type == "category":
-            icon_val = merged.get("icon") if isinstance(merged, dict) else None
-            if icon_val is None or (isinstance(icon_val, str) and not icon_val.strip()):
-                merged = {**merged, "icon": resolve_icon_by_name(merged.get("name"))}
+        # Material 分类 icon 兜底：若合并结果仍缺图标，按分类名称补齐默认图标；
+        # custom / community 图标保持原样不被覆盖。
+        if change.entity_type == "category" and isinstance(merged, dict):
+            merged = ensure_material_category_icon(merged)
         _USER_UPSERT_DISPATCH[change.entity_type](
             db,
             user_id=user_id,
