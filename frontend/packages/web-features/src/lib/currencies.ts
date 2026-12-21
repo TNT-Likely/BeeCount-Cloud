@@ -68,14 +68,44 @@ export function countryCodeForCurrency(code: string): string | null {
   return c.slice(0, 2)
 }
 
+const _displayNamesCache = new Map<string, Intl.DisplayNames | null>()
+
+function _getCurrencyDisplayNames(locale: string): Intl.DisplayNames | null {
+  if (_displayNamesCache.has(locale)) return _displayNamesCache.get(locale) ?? null
+  let dn: Intl.DisplayNames | null = null
+  try {
+    dn = new Intl.DisplayNames([locale], { type: 'currency' })
+  } catch {
+    dn = null
+  }
+  _displayNamesCache.set(locale, dn)
+  return dn
+}
+
 export function currencyDisplayName(code: string, locale: string): string {
   const upper = code.toUpperCase()
   try {
-    const dn = new Intl.DisplayNames([locale], { type: 'currency' })
-    return dn.of(upper) || upper
+    const dn = _getCurrencyDisplayNames(locale)
+    return dn?.of(upper) || upper
   } catch {
     return upper
   }
+}
+
+/** 组装币种展示文案：优先使用 i18n 译名，缺失时回退 Intl.DisplayNames；
+ *  未知/自定义币种回退到 code 本身时不再拼接重复括号（如 USDT 而非 USDT (USDT)）。 */
+export function formatCurrencyLabel(
+  code: string,
+  translatedName: string | null | undefined,
+  locale: string,
+): string {
+  const upper = (code || '').trim().toUpperCase()
+  if (!upper) return ''
+  const name =
+    translatedName && translatedName !== `currency.${upper}`
+      ? translatedName
+      : currencyDisplayName(upper, locale)
+  return name && name !== upper ? `${name} (${upper})` : upper
 }
 
 // ---------------------------------------------------------------------------
