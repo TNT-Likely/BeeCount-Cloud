@@ -137,6 +137,7 @@ def register_exception_handlers(app: FastAPI) -> None:
                 message=message,
                 extra_fields=extra_fields,
             ),
+            headers=exc.headers,
         )
 
     async def _validation_exception_handler(
