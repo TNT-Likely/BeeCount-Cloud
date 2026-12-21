@@ -1,11 +1,48 @@
 # BeeCount Cloud
 
-[![Docker Pulls](https://img.shields.io/docker/pulls/sunxiao0721/beecount-cloud)](https://hub.docker.com/r/sunxiao0721/beecount-cloud)
-[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](./LICENSE)
+[![GitHub Release](https://img.shields.io/github/v/release/TNT-Likely/BeeCount-Cloud?display_name=tag&sort=semver)](https://github.com/TNT-Likely/BeeCount-Cloud/releases/latest) [![Docker Pulls](https://img.shields.io/docker/pulls/sunxiao0721/beecount-cloud)](https://hub.docker.com/r/sunxiao0721/beecount-cloud) [![Docker amd64 and arm64](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)](https://hub.docker.com/r/sunxiao0721/beecount-cloud/tags) [![AGPL 3.0](https://img.shields.io/badge/License-AGPL%203.0-2EA44F)](./LICENSE)
 
 BeeCount Cloud is the self-hosted sync server for the [BeeCount](https://github.com/TNT-Likely/BeeCount) iOS and Android app. It includes a Web app for bookkeeping and keeps your ledgers on your own server.
 
-[Quick start](#quick-start) · [Deployment docs](#deployment-and-operations) · [MCP](./docs/MCP.en.md) · [简体中文](./README.md)
+[Quick start](#quick-start) · [Deployment docs](#deployment-and-operations) · [MCP](./docs/MCP.en.md) · [Website](https://count.beejz.com/en/) · [Donate](#-donate) · [Business inquiries](#-business-inquiries) · [简体中文](./README.md)
+
+## Cloud Web demo
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/demos/en/cloud-web-overview-dark.gif">
+  <img src="./docs/demos/en/cloud-web-overview-light.gif" alt="BeeCount Cloud Web recording showing a new expense in Transactions and the updated dashboard">
+</picture>
+
+Record an expense, find it in Transactions, then return to the dashboard to see the updated totals.
+
+<details>
+<summary>See screenshots and the receipt attachment demo</summary>
+
+![BeeCount Cloud English dashboard](./docs/screenshot-en.png)
+
+### Transactions and pagination
+
+![Transaction list and pagination](./docs/screenshots/en-02-transactions.png)
+
+### Assets and accounts
+
+![Assets and accounts](./docs/screenshots/en-05-assets.png)
+
+### Receipt attachments
+
+![Receipt preview and related transaction](./docs/screenshots/en-04-attachments.png)
+
+![Adding and previewing a receipt attachment](./docs/demos/en/transaction-attachments.gif)
+
+### Devices and sessions
+
+![Device management](./docs/screenshots/en-03-devices.png)
+
+### Dark mode
+
+![Dark dashboard](./docs/screenshots/en-01-home-dark.png)
+
+</details>
 
 ## Quick start
 
@@ -52,37 +89,6 @@ Use an HTTPS URL for access over the public internet. See the [self-hosting guid
 - **Automatic backups.** Create encrypted archives on a schedule and send them to multiple destinations such as S3, R2, and WebDAV.
 - **MCP integration.** Query ledgers, record transactions, and manage budgets from clients such as Claude Desktop or Cursor. [Connect an MCP client](./docs/MCP.en.md)
 
-## Screenshots
-
-![BeeCount Cloud English dashboard](./docs/screenshot-en.png)
-
-<details>
-<summary>More screenshots and an attachment demo</summary>
-
-### Transactions and pagination
-
-![Transaction list and pagination](./docs/screenshots/en-02-transactions.png)
-
-### Assets and accounts
-
-![Assets and accounts](./docs/screenshots/en-05-assets.png)
-
-### Receipt attachments
-
-![Receipt preview and related transaction](./docs/screenshots/en-04-attachments.png)
-
-![Adding and previewing a receipt attachment](./docs/demos/en/transaction-attachments.gif)
-
-### Devices and sessions
-
-![Device management](./docs/screenshots/en-03-devices.png)
-
-### Dark mode
-
-![Dark dashboard](./docs/screenshots/en-01-home-dark.png)
-
-</details>
-
 ## Deployment and operations
 
 | Task | Documentation |
@@ -95,7 +101,7 @@ Use an HTTPS URL for access over the public internet. See the [self-hosting guid
 
 ## Project and community
 
-[Website](https://count.beejz.com/en/) · [Changelog](https://count.beejz.com/en/docs/cloud-changelog) · [GitHub Releases](https://github.com/TNT-Likely/BeeCount-Cloud/releases) · [Issue tracker](https://github.com/TNT-Likely/BeeCount-Cloud/issues) · [Contributing](./CONTRIBUTING.md) · [Donate](#-donate) · [Business inquiries](#-business-inquiries)
+[Changelog](https://count.beejz.com/en/docs/cloud-changelog) · [GitHub Releases](https://github.com/TNT-Likely/BeeCount-Cloud/releases) · [Issue tracker](https://github.com/TNT-Likely/BeeCount-Cloud/issues) · [Contributing](./CONTRIBUTING.md)
 
 ### Local Development
 
@@ -212,7 +218,7 @@ For commercial license exceptions (e.g., closed-source modifications or OEM inte
 
 ### 📄 License
 
-Copyright (c) 2024-2026 sunxiao (GitHub: TNT-Likely)
+Copyright (c) 2026 sunxiao (GitHub: TNT-Likely)
 
 The **BeeCount Cloud server and Web console** in this repository are licensed under the **GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)**. See [LICENSE](./LICENSE) for the full license text. Third-party dependencies and bundled image tools remain under their own licenses (see [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md)).
 

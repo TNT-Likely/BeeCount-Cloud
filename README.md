@@ -1,11 +1,48 @@
 # BeeCount Cloud
 
-[![Docker Pulls](https://img.shields.io/docker/pulls/sunxiao0721/beecount-cloud)](https://hub.docker.com/r/sunxiao0721/beecount-cloud)
-[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](./LICENSE)
+[![GitHub Release](https://img.shields.io/github/v/release/TNT-Likely/BeeCount-Cloud?display_name=tag&sort=semver)](https://github.com/TNT-Likely/BeeCount-Cloud/releases/latest) [![Docker Pulls](https://img.shields.io/docker/pulls/sunxiao0721/beecount-cloud)](https://hub.docker.com/r/sunxiao0721/beecount-cloud) [![Docker amd64 and arm64](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)](https://hub.docker.com/r/sunxiao0721/beecount-cloud/tags) [![AGPL 3.0](https://img.shields.io/badge/License-AGPL%203.0-2EA44F)](./LICENSE)
 
 BeeCount Cloud 是 [蜜蜂记账（BeeCount）](https://github.com/TNT-Likely/BeeCount) iOS / Android App 的自托管同步服务，内置 Web 记账界面，账本保存在你自己的服务器上。
 
-[快速开始](#快速开始) · [部署文档](#部署与运维) · [MCP](./docs/MCP.md) · [English](./README.en.md)
+[快速开始](#快速开始) · [部署文档](#部署与运维) · [MCP](./docs/MCP.md) · [官网](https://count.beejz.com) · [捐赠](#-捐赠支持) · [商务合作](#-商务合作) · [English](./README.en.md)
+
+## Cloud Web 演示
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/demos/zh/cloud-web-overview-dark.gif">
+  <img src="./docs/demos/zh/cloud-web-overview-light.gif" alt="BeeCount Cloud Web 实录，新增支出后更新交易列表和仪表盘">
+</picture>
+
+在演示账本新增一笔支出，在交易列表确认记录，再回到仪表盘查看统计更新。
+
+<details>
+<summary>查看静态截图与小票附件演示</summary>
+
+![BeeCount Cloud 中文仪表盘](./docs/screenshot-zh.png)
+
+### 交易与分页
+
+![交易列表与分页](./docs/screenshots/zh-02-transactions.png)
+
+### 资产与账户
+
+![资产与账户](./docs/screenshots/zh-05-assets.png)
+
+### 小票附件
+
+![小票预览与关联交易](./docs/screenshots/zh-04-attachments.png)
+
+![添加并预览小票附件](./docs/demos/zh/transaction-attachments.gif)
+
+### 设备与会话
+
+![设备管理](./docs/screenshots/zh-03-devices.png)
+
+### 暗色模式
+
+![暗色仪表盘](./docs/screenshots/zh-01-home-dark.png)
+
+</details>
 
 ## 快速开始
 
@@ -52,37 +89,6 @@ docker compose logs -f beecount-cloud
 - **自动备份**。定时生成加密归档，可推送到 S3、R2、WebDAV 等多个远端。
 - **MCP 集成**。从 Claude Desktop、Cursor 等客户端查询账本、记账和管理预算。[查看接入方式](./docs/MCP.md)
 
-## 界面预览
-
-![BeeCount Cloud 中文仪表盘](./docs/screenshot-zh.png)
-
-<details>
-<summary>更多界面与附件演示</summary>
-
-### 交易与分页
-
-![交易列表与分页](./docs/screenshots/zh-02-transactions.png)
-
-### 资产与账户
-
-![资产与账户](./docs/screenshots/zh-05-assets.png)
-
-### 小票附件
-
-![小票预览与关联交易](./docs/screenshots/zh-04-attachments.png)
-
-![添加并预览小票附件](./docs/demos/zh/transaction-attachments.gif)
-
-### 设备与会话
-
-![设备管理](./docs/screenshots/zh-03-devices.png)
-
-### 暗色模式
-
-![暗色仪表盘](./docs/screenshots/zh-01-home-dark.png)
-
-</details>
-
 ## 部署与运维
 
 | 任务 | 文档 |
@@ -95,7 +101,7 @@ docker compose logs -f beecount-cloud
 
 ## 参与项目
 
-[官网](https://count.beejz.com) · [更新日志](https://count.beejz.com/docs/cloud-changelog) · [GitHub Releases](https://github.com/TNT-Likely/BeeCount-Cloud/releases) · [问题反馈](https://github.com/TNT-Likely/BeeCount-Cloud/issues) · [贡献指南](./CONTRIBUTING.md) · [捐赠](#-捐赠支持) · [商务合作](#-商务合作)
+[更新日志](https://count.beejz.com/docs/cloud-changelog) · [GitHub Releases](https://github.com/TNT-Likely/BeeCount-Cloud/releases) · [问题反馈](https://github.com/TNT-Likely/BeeCount-Cloud/issues) · [贡献指南](./CONTRIBUTING.md)
 
 ### 本地开发
 
@@ -212,7 +218,7 @@ BeeCount 和 BeeCount Cloud 由同一作者维护。如果这些项目对你有�
 
 ### 📄 许可证
 
-Copyright (c) 2024-2026 sunxiao (GitHub: TNT-Likely)
+Copyright (c) 2026 sunxiao (GitHub: TNT-Likely)
 
 本仓库内的 **BeeCount Cloud 服务端与 Web 管理端**采用 **GNU Affero General Public License v3.0 only（`AGPL-3.0-only`）**，完整协议正文见 [LICENSE](./LICENSE)；第三方组件及镜像附带工具按各自许可执行（见 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md)）。
 
