@@ -1,6 +1,6 @@
 # BeeCount Cloud
 
-[![GitHub Release](https://img.shields.io/github/v/release/TNT-Likely/BeeCount-Cloud?display_name=tag&sort=semver)](https://github.com/TNT-Likely/BeeCount-Cloud/releases/latest) [![Docker Pulls](https://img.shields.io/docker/pulls/sunxiao0721/beecount-cloud)](https://hub.docker.com/r/sunxiao0721/beecount-cloud) [![Docker amd64 and arm64](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)](https://hub.docker.com/r/sunxiao0721/beecount-cloud/tags) [![AGPL 3.0](https://img.shields.io/badge/License-AGPL%203.0-2EA44F)](./LICENSE)
+[![GitHub Release](https://img.shields.io/github/v/release/TNT-Likely/BeeCount-Cloud?display_name=tag&sort=semver)](https://github.com/TNT-Likely/BeeCount-Cloud/releases/latest) [![Docker Pulls](https://img.shields.io/docker/pulls/sunxiao0721/beecount-cloud)](https://hub.docker.com/r/sunxiao0721/beecount-cloud) [![Docker amd64 and arm64](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)](https://hub.docker.com/r/sunxiao0721/beecount-cloud/tags)
 
 BeeCount Cloud is the self-hosted sync server for the [BeeCount](https://github.com/TNT-Likely/BeeCount) iOS and Android app. It includes a Web app for bookkeeping and keeps your ledgers on your own server.
 
@@ -220,7 +220,7 @@ For commercial license exceptions (e.g., closed-source modifications or OEM inte
 
 Copyright (c) 2026 sunxiao (GitHub: TNT-Likely)
 
-The **BeeCount Cloud server and Web console** in this repository are licensed under the **GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)**. See [LICENSE](./LICENSE) for the full license text. Third-party dependencies and bundled image tools remain under their own licenses (see [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md)).
+The **BeeCount Cloud server and Web console** in this repository are licensed under the **GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)**.
 
 <details>
 <summary>Use cases and effective versions</summary>
