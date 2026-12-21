@@ -39,9 +39,10 @@ account / category / tag 是 user-global 实体,name 变了之后 ReadTxProjecti
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Callable, Optional
 
-from sqlalchemy import delete as sa_delete, func, select
+from sqlalchemy import and_, delete as sa_delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from . import projection
@@ -57,6 +58,8 @@ from .models import (
 )
 from .services.category_icon import ensure_material_category_icon
 from .time_utils import as_utc
+
+logger = logging.getLogger(__name__)
 
 
 # 哪些 entity_type 可以走单条 change 的 projection 应用(其它 entity
@@ -553,6 +556,145 @@ def merge_with_existing_user(
     return merged
 
 
+_VALID_CATEGORY_KINDS = {"expense", "income", "transfer"}
+
+
+class CategoryIntegrityError(ValueError):
+    """分类 upsert payload 不满足完整性约束（issue #126）。str(exc) 即拒绝原因码。"""
+
+
+def validate_category_upsert_payload(
+    db: Session,
+    *,
+    user_id: str,
+    sync_id: str,
+    merged: dict,
+) -> dict:
+    """校验「合并后」的分类 payload 并规范化父级引用（issue #126）。
+
+    此前 push 接收与 apply 两条路径都不做完整性校验：空名称分类、无父级或
+    父级无效的二级分类都会被照单全收并污染 user_category_projection。这里在
+    写入前拒绝：
+
+    - 分类名必填且非空白（``invalid_category_name``）；
+    - ``kind`` 必须为 ``expense`` / ``income`` / ``transfer``（``invalid_category_kind``）；
+    - ``level`` 必须为 1 或 2（``invalid_category_level``），一级分类不得携带父级；
+    - 已有子分类的一级分类不得降级为二级或修改 ``kind``（``invalid_category_parent``）；
+    - 二级分类（level == 2）必须解析到合法一级父分类（``invalid_category_parent``）：
+      优先 ``parentSyncId``；否则按 ``(parentName, kind, level=1)`` 唯一反查。
+      父分类必须存在、非自身、同 kind、level=1 且自身无父级；命中后以父分类真实
+      名称规范化 ``parentSyncId`` / ``parentName``。
+
+    非法时抛 ``CategoryIntegrityError``（文本即拒绝原因码）。
+    ``merged`` 来自 ``merge_with_existing_user``（camelCase 键 + 旧值补齐）。
+    """
+    name = merged.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise CategoryIntegrityError("invalid_category_name")
+    out = {**merged, "name": name.strip()}
+
+    kind_raw = out.get("kind")
+    kind = kind_raw.strip() if isinstance(kind_raw, str) else ""
+    if kind not in _VALID_CATEGORY_KINDS:
+        raise CategoryIntegrityError("invalid_category_kind")
+    out["kind"] = kind
+
+    level_raw = out.get("level")
+    if level_raw is None or level_raw == "":
+        level = 1
+    elif isinstance(level_raw, bool):
+        raise CategoryIntegrityError("invalid_category_level")
+    else:
+        try:
+            level = int(level_raw)
+        except (TypeError, ValueError) as exc:
+            raise CategoryIntegrityError("invalid_category_level") from exc
+    if level not in (1, 2):
+        raise CategoryIntegrityError("invalid_category_level")
+
+    parent_sync_id_raw = out.get("parentSyncId")
+    parent_sync_id = parent_sync_id_raw.strip() if isinstance(parent_sync_id_raw, str) else ""
+    parent_name_raw = out.get("parentName")
+    parent_name = parent_name_raw.strip() if isinstance(parent_name_raw, str) else ""
+
+    existing_row = db.scalar(
+        select(UserCategoryProjection).where(
+            UserCategoryProjection.user_id == user_id,
+            UserCategoryProjection.sync_id == sync_id,
+        )
+    )
+    if existing_row is not None:
+        child_match = [UserCategoryProjection.parent_sync_id == sync_id]
+        if existing_row.name:
+            child_match.append(
+                and_(
+                    func.nullif(func.trim(UserCategoryProjection.parent_sync_id), "").is_(None),
+                    UserCategoryProjection.parent_name == existing_row.name,
+                    UserCategoryProjection.kind == existing_row.kind,
+                )
+            )
+        has_children = (
+            db.scalar(
+                select(UserCategoryProjection.sync_id)
+                .where(
+                    UserCategoryProjection.user_id == user_id,
+                    UserCategoryProjection.sync_id != sync_id,
+                    or_(*child_match),
+                )
+                .limit(1)
+            )
+            is not None
+        )
+        if has_children and (
+            level == 2
+            or bool(parent_sync_id)
+            or bool(parent_name)
+            or (existing_row.kind is not None and kind != existing_row.kind)
+        ):
+            raise CategoryIntegrityError("invalid_category_parent")
+
+    if level == 1:
+        if parent_sync_id or parent_name:
+            raise CategoryIntegrityError("invalid_category_parent")
+        return out
+
+    parent_filters = [
+        UserCategoryProjection.user_id == user_id,
+        UserCategoryProjection.sync_id != sync_id,
+        UserCategoryProjection.kind == kind,
+        func.coalesce(UserCategoryProjection.level, 1) == 1,
+        func.nullif(func.trim(UserCategoryProjection.parent_sync_id), "").is_(None),
+        func.nullif(func.trim(UserCategoryProjection.parent_name), "").is_(None),
+    ]
+    parent = None
+    if parent_sync_id:
+        parent = db.scalar(
+            select(UserCategoryProjection).where(
+                *parent_filters,
+                UserCategoryProjection.sync_id == parent_sync_id,
+            )
+        )
+    elif parent_name:
+        parents = db.scalars(
+            select(UserCategoryProjection).where(
+                *parent_filters,
+                UserCategoryProjection.name == parent_name,
+            )
+        ).all()
+        if len(parents) == 1:
+            parent = parents[0]
+        elif len(parents) > 1:
+            # 同名一级分类歧义：上游既有约定是「不猜、也不拒绝」（见
+            # test_ambiguous_legacy_mobile_parent_name_is_not_guessed）——
+            # 保留 parent_name、不解析 parent_sync_id。
+            return out
+
+    if parent is None:
+        raise CategoryIntegrityError("invalid_category_parent")
+
+    return {**out, "parentSyncId": parent.sync_id, "parentName": parent.name}
+
+
 # --------------------------------------------------------------------------- #
 # Top-level entry                                                              #
 # --------------------------------------------------------------------------- #
@@ -679,6 +821,41 @@ def apply_user_change_to_projection(
         return
     payload.setdefault("syncId", sync_id)
 
+    # issue #126：分类 upsert 先 merge + 完整性校验，非法数据直接跳过不落投影
+    # （push 层已做同样校验并拒绝；这里是 apply 侧的兜底，防其它旁路把脏数据
+    # 写进 user_category_projection）。
+    if change.entity_type == "category":
+        merged = merge_with_existing_user(db, "category", user_id, sync_id, payload)
+        try:
+            merged = validate_category_upsert_payload(
+                db, user_id=user_id, sync_id=sync_id, merged=merged,
+            )
+        except CategoryIntegrityError as exc:
+            logger.warning(
+                "sync.apply.skip_invalid_category user=%s sync_id=%s reason=%s "
+                "change_id=%s",
+                user_id, sync_id, exc, change.change_id,
+            )
+            return
+        # rename cascade 必须先于 upsert 当前实体 —— 用的是"旧名" match tx 行。
+        _detect_and_run_rename_cascade_user(
+            db,
+            entity_type=change.entity_type,
+            user_id=user_id,
+            sync_id=sync_id,
+            payload=merged,
+        )
+        # Material 分类 icon 兜底：若合并结果仍缺图标，按分类名称补齐默认图标；
+        # custom / community 图标保持原样不被覆盖。
+        merged = ensure_material_category_icon(merged)
+        projection.upsert_category(
+            db,
+            user_id=user_id,
+            source_change_id=change.change_id,
+            payload=merged,
+        )
+        return
+
     # rename cascade 必须先于 upsert 当前实体 —— 用的是"旧名" match tx 行。
     _detect_and_run_rename_cascade_user(
         db,
@@ -692,10 +869,6 @@ def apply_user_change_to_projection(
         merged = merge_with_existing_user(
             db, change.entity_type, user_id, sync_id, payload,
         )
-        # Material 分类 icon 兜底：若合并结果仍缺图标，按分类名称补齐默认图标；
-        # custom / community 图标保持原样不被覆盖。
-        if change.entity_type == "category" and isinstance(merged, dict):
-            merged = ensure_material_category_icon(merged)
         _USER_UPSERT_DISPATCH[change.entity_type](
             db,
             user_id=user_id,
