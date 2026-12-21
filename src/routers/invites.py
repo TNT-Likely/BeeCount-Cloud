@@ -7,7 +7,8 @@
   - POST   /invites/{code}/preview          (任意已登录) 看详情
   - POST   /invites/{code}/accept           (任意已登录) 接受 → 加入
 
-邀请码:32 字符表(排 O/0/I/1) × 6 位 = 30^6 ≈ 7 亿熵,够防爆破。
+邀请码:32 字符表(排 O/0/I/1) × 6 位 = 32^6 ≈ 10.7 亿熵,配合 preview/accept
+共享的 user_id + client_ip 双维度滑动窗口限流与失败锁定防在线爆破。
 默认 24h 失效,1-168h 可调。一次性使用 — 接受后 used_at 写入,再来 404。
 """
 from __future__ import annotations
@@ -38,12 +39,14 @@ from ..security import (
     SCOPE_WEB_READ,
     SCOPE_WEB_WRITE,
 )
+from ..services.invite_rate_limit import invite_rate_limiter
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
 # 32 字符邀请码字符集 —— 排 O/0/I/1 防混淆。secrets.choice 安全。
 _CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+_CODE_ALPHABET_SET = frozenset(_CODE_ALPHABET)
 _CODE_LENGTH = 6
 
 # Phase 1 同一 ledger 同时 active 邀请上限,防滥用 + UI 列表渲染开销
@@ -53,9 +56,96 @@ _MEMBER_LIMIT = 5
 
 # Phase 1 只允许 editor 作为邀请目标角色;viewer 远期。
 _AllowedRole = Literal["editor"]
+_InviteRedeemAction = Literal["preview", "accept"]
 
 _AUTH_SCOPE_DEP = require_any_scopes(SCOPE_APP_WRITE, SCOPE_WEB_READ, SCOPE_WEB_WRITE)
 _WRITE_SCOPE_DEP = require_any_scopes(SCOPE_APP_WRITE, SCOPE_WEB_WRITE)
+
+
+def _is_valid_code_format(normalized: str) -> bool:
+    return len(normalized) == _CODE_LENGTH and all(
+        ch in _CODE_ALPHABET_SET for ch in normalized
+    )
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client and request.client.host else "unknown"
+
+
+def _enforce_invite_rate_limit(
+    request: Request,
+    *,
+    user_id: str,
+    action: _InviteRedeemAction,
+) -> None:
+    settings = get_settings()
+    client_ip = _client_ip(request)
+    decision = invite_rate_limiter.check_and_record_request(
+        user_id,
+        client_ip,
+        window_seconds=settings.invite_rate_limit_window_seconds,
+        user_max_requests=settings.invite_rate_limit_max_requests,
+        ip_max_requests=settings.invite_ip_rate_limit_max_requests,
+    )
+    if decision.allowed:
+        return
+
+    reason = decision.reason or "rate_limit"
+    scope = decision.scope or "user"
+    logger.warning(
+        "invite.rate_limited action=%s reason=%s scope=%s user=%s ip=%s retry_after=%d",
+        action,
+        reason,
+        scope,
+        user_id,
+        client_ip,
+        decision.retry_after_seconds,
+    )
+    metrics.inc_labeled(
+        "beecount_shared_ledger_invites_rate_limited_total",
+        {"action": action, "reason": reason, "scope": scope},
+    )
+    detail = (
+        "Too many failed invite attempts. Please try again later."
+        if reason == "lockout"
+        else "Too many invite requests. Please try again later."
+    )
+    raise HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail=detail,
+        headers={"Retry-After": str(decision.retry_after_seconds)},
+    )
+
+
+def _record_invite_failure(
+    request: Request,
+    *,
+    user_id: str,
+    action: _InviteRedeemAction,
+) -> None:
+    settings = get_settings()
+    client_ip = _client_ip(request)
+    triggered_scopes = invite_rate_limiter.record_failure(
+        user_id,
+        client_ip,
+        lockout_window_seconds=settings.invite_lockout_window_seconds,
+        user_max_failures=settings.invite_lockout_max_failures,
+        ip_max_failures=settings.invite_ip_lockout_max_failures,
+        lockout_duration_seconds=settings.invite_lockout_duration_seconds,
+    )
+    for scope in triggered_scopes:
+        logger.warning(
+            "invite.lockout.triggered action=%s scope=%s user=%s ip=%s duration=%ds",
+            action,
+            scope,
+            user_id,
+            client_ip,
+            settings.invite_lockout_duration_seconds,
+        )
+        metrics.inc_labeled(
+            "beecount_shared_ledger_invites_lockouts_total",
+            {"scope": scope},
+        )
 
 
 def _utcnow() -> datetime:
@@ -357,11 +447,19 @@ def revoke_invite(
 )
 def preview_invite(
     code: str,
+    request: Request,
     _scopes: set[str] = Depends(_AUTH_SCOPE_DEP),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> InvitePreviewResponse:
+    _enforce_invite_rate_limit(request, user_id=current_user.id, action="preview")
     normalized = _normalize_code(code)
+    if not _is_valid_code_format(normalized):
+        _record_invite_failure(request, user_id=current_user.id, action="preview")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Invalid or expired invite",
+        )
     now = _utcnow()
     invite = db.scalar(
         _active_invite_filter(
@@ -370,6 +468,7 @@ def preview_invite(
         )
     )
     if invite is None:
+        _record_invite_failure(request, user_id=current_user.id, action="preview")
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Invalid or expired invite",
@@ -378,6 +477,7 @@ def preview_invite(
     ledger = db.scalar(select(Ledger).where(Ledger.id == invite.ledger_id))
     if ledger is None:
         # 边界:邀请创建后账本被删 → 邀请失效
+        _record_invite_failure(request, user_id=current_user.id, action="preview")
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Invalid or expired invite",
@@ -408,7 +508,14 @@ async def accept_invite(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> InviteAcceptResponse:
+    _enforce_invite_rate_limit(request, user_id=current_user.id, action="accept")
     normalized = _normalize_code(code)
+    if not _is_valid_code_format(normalized):
+        _record_invite_failure(request, user_id=current_user.id, action="accept")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Invalid or expired invite",
+        )
     now = _utcnow()
 
     # with_for_update 锁行 → 防两人同时接受同一码导致重复加入。
@@ -421,6 +528,7 @@ async def accept_invite(
         )
     )
     if invite is None:
+        _record_invite_failure(request, user_id=current_user.id, action="accept")
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Invalid or expired invite",
@@ -428,6 +536,7 @@ async def accept_invite(
 
     ledger = db.scalar(select(Ledger).where(Ledger.id == invite.ledger_id).with_for_update())
     if ledger is None:
+        _record_invite_failure(request, user_id=current_user.id, action="accept")
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Invalid or expired invite",

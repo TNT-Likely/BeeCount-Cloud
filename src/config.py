@@ -31,6 +31,28 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:8080,http://localhost:5173,http://localhost:3000"
     rate_limit_window_seconds: int = 60
     rate_limit_max_requests: int = 30
+    # 共享账本邀请码 preview / accept 限流与失败锁定（按 user_id + client_ip 双维度）
+    invite_rate_limit_window_seconds: int = Field(
+        default=60, ge=1, alias="INVITE_RATE_LIMIT_WINDOW_SECONDS"
+    )
+    invite_rate_limit_max_requests: int = Field(
+        default=10, ge=1, alias="INVITE_RATE_LIMIT_MAX_REQUESTS"
+    )
+    invite_ip_rate_limit_max_requests: int = Field(
+        default=30, ge=1, alias="INVITE_IP_RATE_LIMIT_MAX_REQUESTS"
+    )
+    invite_lockout_window_seconds: int = Field(
+        default=900, ge=1, alias="INVITE_LOCKOUT_WINDOW_SECONDS"
+    )
+    invite_lockout_max_failures: int = Field(
+        default=10, ge=1, alias="INVITE_LOCKOUT_MAX_FAILURES"
+    )
+    invite_ip_lockout_max_failures: int = Field(
+        default=30, ge=1, alias="INVITE_IP_LOCKOUT_MAX_FAILURES"
+    )
+    invite_lockout_duration_seconds: int = Field(
+        default=900, ge=1, alias="INVITE_LOCKOUT_DURATION_SECONDS"
+    )
     backup_storage_dir: str = "./data/backups"
     backup_max_upload_bytes: int = 64 * 1024 * 1024
     attachment_storage_dir: str = "./data/attachments"
