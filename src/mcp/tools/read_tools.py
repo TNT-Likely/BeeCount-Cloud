@@ -518,7 +518,12 @@ def search(user: User, *, q: str, limit: int = 20) -> list[dict[str, Any]]:
                 ReadTxProjection.ledger_id.in_([led.id for led in live_ledgers(db, user.id)]),
                 _search_condition(db, user.id, q.strip()),
             )
-            .order_by(ReadTxProjection.happened_at.desc())
+            # 同秒并列交易的次级排序键，与 list_transactions 的
+            # (happened_at DESC, sync_id DESC) 保持一致，保证返回顺序确定。
+            .order_by(
+                ReadTxProjection.happened_at.desc(),
+                ReadTxProjection.sync_id.desc(),
+            )
             .limit(max(1, min(limit, 100)))
         )
         rows = db.scalars(query).all()
