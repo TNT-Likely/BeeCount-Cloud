@@ -8,6 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  cn,
   useLocale,
   useT,
 } from '@beecount/ui'
@@ -18,6 +19,7 @@ import {
   CURRENCY_REGION_GROUPS,
   countryCodeForCurrency,
   currencyDisplayName,
+  formatCurrencyLabel,
 } from '../lib/currencies'
 
 type FlagComp = React.FC<{ className?: string; title?: string }>
@@ -206,6 +208,8 @@ export function CurrencySelector({
 type CurrencySelectorTriggerProps = {
   value: string
   onChange: (code: string) => void
+  /** 禁用触发按钮（例如保存请求进行中，点击不打开弹窗）。 */
+  disabled?: boolean
   /** 真值 = 锁定当前币种,点开能看到提示但不能换(对应 mobile "账户已有交易"
    *  场景)。`readOnlyHint` 是提示文字。 */
   readOnly?: boolean
@@ -220,6 +224,7 @@ type CurrencySelectorTriggerProps = {
 export function CurrencySelectorTrigger({
   value,
   onChange,
+  disabled,
   readOnly,
   readOnlyHint,
   className,
@@ -227,27 +232,24 @@ export function CurrencySelectorTrigger({
   ratesToBase,
   rateBase,
 }: CurrencySelectorTriggerProps) {
-  const t = useT()
+  const { locale, t } = useLocale()
   const [open, setOpen] = useState(false)
   const code = (value || '').trim().toUpperCase()
-  const i18nKey = `currency.${code}`
-  const name = t(i18nKey)
   const display = !code
     ? placeholder || t('currency.placeholder')
-    : name === i18nKey
-      ? code
-      : `${name} (${code})`
+    : formatCurrencyLabel(code, t(`currency.${code}`), locale)
   return (
     <>
       <button
         type="button"
-        onClick={() => setOpen(true)}
-        className={[
-          'flex h-10 w-full items-center justify-between gap-2 rounded-md border border-input bg-muted px-3 py-2 text-left text-sm shadow-sm transition-colors hover:bg-accent/40',
-          className || '',
-        ]
-          .filter(Boolean)
-          .join(' ')}
+        disabled={disabled}
+        onClick={() => {
+          if (!disabled) setOpen(true)
+        }}
+        className={cn(
+          'flex h-10 w-full items-center justify-between gap-2 rounded-md border border-input bg-muted px-3 py-2 text-left text-sm shadow-sm transition-colors hover:bg-accent/40 disabled:cursor-not-allowed disabled:opacity-50',
+          className,
+        )}
       >
         <span className="flex min-w-0 items-center gap-2">
           {code ? <CurrencyFlag code={code} /> : null}

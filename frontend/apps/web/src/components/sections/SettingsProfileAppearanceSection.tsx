@@ -34,14 +34,13 @@ import {
   SelectLabel,
   SelectTrigger,
   SelectValue,
-  useLocale,
   useT,
   useToast,
   usePrimaryColor,
 } from '@beecount/ui'
 
 import { patchProfileMe, uploadProfileAvatar } from '@beecount/api-client'
-import { CURRENCY_CODES, currencyDisplayName } from '@beecount/web-features'
+import { CurrencySelectorTrigger } from '@beecount/web-features'
 
 import { useAuth } from '../../context/AuthContext'
 import {
@@ -83,7 +82,6 @@ function pickGreeting(): { key: string; icon: LucideIcon; tone: string } {
  */
 export function SettingsProfileAppearanceSection() {
   const t = useT()
-  const { locale } = useLocale()
   const toast = useToast()
   const { token, profileMe, sessionUserId, refreshProfile } = useAuth()
   const { color: primaryColor } = usePrimaryColor()
@@ -256,21 +254,15 @@ export function SettingsProfileAppearanceSection() {
   }
 
   // 主币种(本位币)—— 资产折算目标,跟 mobile prefs `baseCurrency` 同步。
-  const primaryCurrency = profileMe?.primary_currency || ''
+  const primaryCurrency = (profileMe?.primary_currency || '').trim().toUpperCase()
   const [primaryCurrencySaving, setPrimaryCurrencySaving] = useState(false)
-  // 候选列表复用全量币种表(含 MOP 等长尾币种) ∪ 当前值(旧值可能不在表里,补进去
-  // 保证可选中)
-  const currencyOptions = useMemo(() => {
-    const set = [...CURRENCY_CODES]
-    if (primaryCurrency && !set.includes(primaryCurrency)) set.unshift(primaryCurrency)
-    return set
-  }, [primaryCurrency])
 
   const handlePrimaryCurrencyChange = async (code: string) => {
-    if (primaryCurrencySaving || code === primaryCurrency) return
+    const normalized = code.trim().toUpperCase()
+    if (primaryCurrencySaving || !normalized || normalized === primaryCurrency) return
     setPrimaryCurrencySaving(true)
     try {
-      await patchProfileMe(token, { primary_currency: code })
+      await patchProfileMe(token, { primary_currency: normalized })
       await refreshProfile()
       toast.success(t('notice.profileUpdated'))
     } catch (err) {
@@ -635,28 +627,13 @@ export function SettingsProfileAppearanceSection() {
                 {primaryCurrencySaving ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
                 ) : null}
-                <Select
+                <CurrencySelectorTrigger
                   value={primaryCurrency}
-                  onValueChange={(value) => void handlePrimaryCurrencyChange(value)}
+                  onChange={(value) => void handlePrimaryCurrencyChange(value)}
                   disabled={primaryCurrencySaving}
-                >
-                  <SelectTrigger className="h-8 w-[140px] text-sm">
-                    <SelectValue placeholder={t('settings.primaryCurrency.unset')} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {currencyOptions.map((code) => {
-                      const i18nKey = `currency.${code}`
-                      const translated = t(i18nKey)
-                      // 长尾币种没有 currency.<CODE> 译名 → 按当前语言用 Intl 兜底
-                      const name = translated === i18nKey ? currencyDisplayName(code, locale) : translated
-                      return (
-                        <SelectItem key={code} value={code}>
-                          {code} · {name}
-                        </SelectItem>
-                      )
-                    })}
-                  </SelectContent>
-                </Select>
+                  placeholder={t('settings.primaryCurrency.unset')}
+                  className="h-8 w-auto min-w-[140px] max-w-[220px] py-1"
+                />
               </div>
             </div>
           </div>
