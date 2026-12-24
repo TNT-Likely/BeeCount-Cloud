@@ -63,6 +63,10 @@ class SharedAccountItem(BaseModel):
     billing_day_rule: str | None = None
     bank_name: str | None
     card_last_four: str | None
+    # 账户隐藏(issue #240)与不计入总资产(BeeCount #651):默认 False 兼容旧客户端;
+    # 新端 Editor 选择器据此过滤私人/隐藏账户,同时保留 sync_id 供历史账单回显名称。
+    hidden: bool = False
+    exclude_from_total: bool = False
 
 
 class SharedTagItem(BaseModel):
@@ -88,12 +92,13 @@ def get_shared_resources(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> SharedResourcesResponse:
-    ledger, _role = require_accessible_ledger_by_external_id(
+    ledger, role = require_accessible_ledger_by_external_id(
         db,
         user_id=current_user.id,
         ledger_external_id=ledger_external_id,
     )
     owner_user_id = ledger.user_id
+    is_owner = role == "owner"
 
     cats = db.scalars(
         select(UserCategoryProjection)
@@ -138,7 +143,9 @@ def get_shared_resources(
                 name=a.name,
                 account_type=a.account_type,
                 currency=a.currency,
-                initial_balance=a.initial_balance,
+                # 非 Owner 成员(Editor/Viewer)脱敏期初余额,避免窥探 Owner 个人存款家底;
+                # Owner 自身读取保持原值。
+                initial_balance=a.initial_balance if is_owner else 0.0,
                 note=a.note,
                 credit_limit=a.credit_limit,
                 billing_day=a.billing_day,
@@ -146,6 +153,8 @@ def get_shared_resources(
                 billing_day_rule=a.billing_day_rule,
                 bank_name=a.bank_name,
                 card_last_four=a.card_last_four,
+                hidden=bool(a.hidden),
+                exclude_from_total=bool(a.exclude_from_total),
             )
             for a in accts
         ],

@@ -61,6 +61,9 @@ class WebSocketRelay:
                     current = merge_with_existing_user(
                         reader, message["resourceType"], shared_owner_id, resource_id, {}
                     )
+                if current and message["resourceType"] == "account" and user_id != shared_owner_id:
+                    # 共享账本隐私脱敏:非 Owner 成员的 WS 增量帧同样不暴露 Owner 期初余额。
+                    current["initialBalance"] = 0.0
                 message["action"] = "upsert" if current else "delete"
                 message["payload"] = current or {"syncId": resource_id}
                 payload = json.dumps(message, ensure_ascii=False, default=str)

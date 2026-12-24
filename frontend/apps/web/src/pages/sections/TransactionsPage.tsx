@@ -497,14 +497,8 @@ export function TransactionsPage() {
     () => txWritableLedgers.map((ledger) => ({ ledger_id: ledger.ledger_id, ledger_name: ledger.ledger_name })),
     [txWritableLedgers]
   )
-  // 交易可选账户：与"当前写入账本"币种一致 + 排除估值账户（不动产 / 车辆 /
-  // 投资 / 保险 / 公积金 / 贷款 —— 这些是净值组件，不参与日常交易）。
-  // 对应 mobile 端 account_picker 里的同一套过滤条件。
-  const VALUATION_ACCOUNT_TYPES = useMemo(
-    () =>
-      new Set<string>(['real_estate', 'vehicle', 'investment', 'insurance', 'social_fund', 'loan']),
-    []
-  )
+  // 交易可选账户：与"当前写入账本"币种一致。统一账户体系下全部 14 种账户类型
+  // 均可参与收支与转账，不再屏蔽原估值类账户。
   const txWriteLedgerCurrency = useMemo(() => {
     const hit = ledgers.find((ledger) => ledger.ledger_id === (txWriteLedgerId || activeLedgerId))
     return (hit?.currency || 'CNY').trim().toUpperCase()
@@ -551,13 +545,11 @@ export function TransactionsPage() {
     return source.filter((row) => {
       const currency = (row.currency || 'CNY').trim().toUpperCase()
       if (currency !== txFormCurrency) return false
-      if (VALUATION_ACCOUNT_TYPES.has(row.account_type || '')) return false
       return true
     })
   }, [
     txDictionaryAccounts,
     txFormCurrency,
-    VALUATION_ACCOUNT_TYPES,
     txIsSharedEditor,
     sharedBundle,
     sharedAsRead.accounts,

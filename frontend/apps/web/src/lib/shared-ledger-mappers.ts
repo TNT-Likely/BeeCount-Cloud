@@ -58,6 +58,7 @@ export function sharedAccountToReadAccount(a: SharedAccountItem): ReadAccount {
     billing_day_rule: a.billing_day_rule ?? null,
     bank_name: a.bank_name,
     card_last_four: a.card_last_four,
+    exclude_from_total: a.exclude_from_total ?? false,
   }
 }
 

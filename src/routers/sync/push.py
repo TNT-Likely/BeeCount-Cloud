@@ -505,11 +505,20 @@ async def _push_for_device(
             # 共享账本 fan-out:只对 category/account/tag 三种 user-global 类型
             # 推 shared_resource_change(其他 user-global 类型如 device 等不外推)
             if change.entity_type in ("category", "account", "tag"):
+                ev_payload = change.payload or {"sync_id": change.entity_sync_id}
+                if change.entity_type == "account" and change.action != "delete":
+                    ev_payload = merge_with_existing_user(
+                        db,
+                        "account",
+                        current_user.id,
+                        change.entity_sync_id,
+                        ev_payload,
+                    )
                 pending_shared_resource_events.append({
                     "resource_type": change.entity_type,
                     "action": change.action,
                     "sync_id": change.entity_sync_id,
-                    "payload": change.payload or {"sync_id": change.entity_sync_id},
+                    "payload": ev_payload,
                 })
         else:
             assert ledger is not None
@@ -664,12 +673,15 @@ async def _push_for_device(
                 if role == "owner":
                     continue
                 for ev in pending_shared_resource_events:
+                    ev_payload = {**ev["payload"], "syncId": ev["sync_id"]}
+                    if ev["resource_type"] == "account" and ev["action"] != "delete":
+                        ev_payload["initialBalance"] = 0.0
                     await ws_manager.broadcast_to_user(member_user_id, {
                         "type": "shared_resource_change",
                         "ledgerId": ledger_external_id,
                         "resourceType": ev["resource_type"],
                         "action": ev["action"],
-                        "payload": {**ev["payload"], "syncId": ev["sync_id"]},
+                        "payload": ev_payload,
                     }, shared_owner_id=current_user.id)
 
     logger.info(

@@ -1148,12 +1148,15 @@ async def _broadcast_shared_resource_events(
             if role == "owner":
                 continue
             for ev in events:
+                ev_payload = {**ev["payload"], "syncId": ev["sync_id"]}
+                if ev["resource_type"] == "account" and ev["action"] != "delete":
+                    ev_payload["initialBalance"] = 0.0
                 await ws_manager.broadcast_to_user(member_user_id, {
                     "type": "shared_resource_change",
                     "ledgerId": ledger_external_id,
                     "resourceType": ev["resource_type"],
                     "action": ev["action"],
-                    "payload": {**ev["payload"], "syncId": ev["sync_id"]},
+                    "payload": ev_payload,
                 }, shared_owner_id=owner_user_id)
 
 

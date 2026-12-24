@@ -42,11 +42,14 @@ import {
   AssetsCompositionMini,
   ConfirmDialog,
   CurrencyAssetCard,
+  DEFAULT_EXCLUDE_ADJUSTMENT_TYPES,
+  LIABILITY_TYPES,
   accountDefaults,
   computeCurrencySummary,
   computeTypeGroups,
   effectiveRateToBase,
   formatAmountInput,
+  isCountedInTotal,
   mergeGroupsToBase,
   normalizeBillingDayRule,
   resolveCurrencyFields,
@@ -72,9 +75,9 @@ import { useSyncRefresh } from '../../context/SyncSocketContext'
 import { localizeError } from '../../i18n/errors'
 import { useLedgerWrite } from '../../app/useLedgerWrite'
 
-const VALUATION_ACCOUNT_TYPES = new Set(['real_estate', 'vehicle', 'investment', 'insurance', 'social_fund', 'loan'])
 const ACCOUNT_DETAIL_PAGE_SIZE = 20
 const BALANCE_SETTLEMENT_CATEGORY_NAME = '平账'
+const BALANCE_SETTLEMENT_CATEGORY_ICON = 'balance'
 
 type BalanceAdjustmentDraft = {
   row: WorkspaceAccount
@@ -83,6 +86,8 @@ type BalanceAdjustmentDraft = {
   difference: number | null
   step: 'input' | 'choice'
   overpayment: boolean
+  excludeFromStats: boolean
+  excludeFromBudget: boolean
 }
 
 // 资产汇总卡内「构成 / 走势」tab 的设备级持久化(key/类型见 assetViewPrefs)。
@@ -243,6 +248,7 @@ export function AccountsPage() {
     (row: ReadAccount) => {
       const latest = rows.find((a) => a.id === row.id)
       const effectiveBalance = latest?.balance ?? (row as WorkspaceAccount).balance ?? row.initial_balance ?? 0
+      const isLiability = LIABILITY_TYPES.has(row.account_type || '')
       setForm({
         editingId: row.id,
         editingOwnerUserId: row.created_by_user_id || '',
@@ -253,9 +259,9 @@ export function AccountsPage() {
         // (如 -7.275957614183426e-12),String() 直出会在「当前余额」输入框
         // 显示科学计数法;formatAmountInput 定长小数并归一负零。纯数字字符串
         // 不带千分位,onSave 的 Number() 解析与校验不受影响;
-        // 信用卡取绝对值的分支保持不变。
+        // 负债账户(信用卡 / 贷款)按正数绝对值展示。
         initial_balance: formatAmountInput(
-          row.account_type === 'credit_card' ? Math.abs(effectiveBalance) : effectiveBalance,
+          isLiability ? Math.abs(effectiveBalance) : effectiveBalance,
           row.currency,
         ),
         credit_balance_state: effectiveBalance > 0 ? 'overpayment' : 'debt',
@@ -276,6 +282,7 @@ export function AccountsPage() {
         bank_name: row.bank_name ?? '',
         card_last_four: row.card_last_four ?? '',
         hidden: row.hidden ?? false,
+        exclude_from_total: row.exclude_from_total ?? false,
       })
     },
     [rows],
@@ -309,7 +316,8 @@ export function AccountsPage() {
       return false
     }
     const initialBalanceNum = Number(form.initial_balance || 0)
-    if (!Number.isFinite(initialBalanceNum) || (form.account_type === 'credit_card' && initialBalanceNum < 0)) {
+    const isLiability = LIABILITY_TYPES.has(form.account_type || '')
+    if (!Number.isFinite(initialBalanceNum) || (isLiability && initialBalanceNum < 0)) {
       toast.error(t('accounts.error.balanceInvalid'), t('notice.error'))
       return false
     }
@@ -346,11 +354,17 @@ export function AccountsPage() {
     try {
       const isCreditCard = form.account_type === 'credit_card'
       const isBankOrCredit = isCreditCard || form.account_type === 'bank_card'
+      const signedInitialBalance =
+        isLiability && form.credit_balance_state === 'debt'
+          ? (initialBalanceNum === 0 ? 0 : -initialBalanceNum)
+          : initialBalanceNum
       const payload = {
         name: trimmedName,
         account_type: form.account_type || null,
         currency: form.currency || null,
-        ...(!form.editingId || VALUATION_ACCOUNT_TYPES.has(form.account_type) ? { initial_balance: form.account_type === 'credit_card' && form.credit_balance_state === 'debt' ? -initialBalanceNum : initialBalanceNum } : {}),
+        // 全账户统一流水模型:仅新建时写入 initial_balance;已有账户通过卡片上的
+        // 统一「修改余额」弹窗调整基线或生成平账流水。
+        ...(!form.editingId ? { initial_balance: signedInitialBalance } : {}),
         // 扩展字段:non-credit_card 类型显式传 null 清空 server 上残留的值;
         // bank_card / credit_card 才有 bank_name / card_last_four。
         note: form.note.trim() || null,
@@ -362,6 +376,8 @@ export function AccountsPage() {
         card_last_four: isBankOrCredit ? form.card_last_four.trim() || null : null,
         // 账户隐藏(issue #240):新建默认 false;编辑时带当前切换状态。
         hidden: form.hidden,
+        // 不计入总资产(BeeCount #651):新建/编辑均可设置。
+        exclude_from_total: form.exclude_from_total,
       }
       await retryOnConflict(activeLedgerId, (base) =>
         form.editingId
@@ -409,22 +425,28 @@ export function AccountsPage() {
   const openBalanceAdjustment = (row: ReadAccount) => {
     const workspaceRow = rows.find((item) => item.id === row.id) || (row as WorkspaceAccount)
     const current = workspaceRow.balance ?? workspaceRow.initial_balance ?? 0
+    const isLiability = LIABILITY_TYPES.has(row.account_type || '')
+    const defaultExclude = DEFAULT_EXCLUDE_ADJUSTMENT_TYPES.has(row.account_type || '')
     setBalanceAdjustment({
       row: workspaceRow,
-      target: (row.account_type === 'credit_card' ? Math.abs(current) : current).toFixed(2),
+      target: (isLiability ? Math.abs(current) : current).toFixed(2),
       overpayment: current > 0,
       current,
       difference: null,
       step: 'input',
+      excludeFromStats: defaultExclude,
+      excludeFromBudget: defaultExclude,
     })
   }
 
   const continueBalanceAdjustment = () => {
     if (!balanceAdjustment) return
+    const isLiability = LIABILITY_TYPES.has(balanceAdjustment.row.account_type || '')
     const entered = Number(balanceAdjustment.target.trim())
-    const target = balanceAdjustment.row.account_type === 'credit_card'
-      ? (balanceAdjustment.overpayment ? entered : -entered) : entered
-    if (!Number.isFinite(target) || (balanceAdjustment.row.account_type === 'credit_card' && entered < 0)) {
+    const target = isLiability
+      ? (balanceAdjustment.overpayment ? entered : (entered === 0 ? 0 : -entered))
+      : entered
+    if (!Number.isFinite(target) || (isLiability && entered < 0)) {
       toast.error(t('accounts.error.balanceInvalid'), t('notice.error'))
       return
     }
@@ -439,9 +461,11 @@ export function AccountsPage() {
 
   const commitBalanceAdjustment = async (createAdjustment: boolean) => {
     if (!balanceAdjustment || balanceAdjustment.difference === null || !activeLedgerId) return
+    const isLiability = LIABILITY_TYPES.has(balanceAdjustment.row.account_type || '')
     const entered = Number(balanceAdjustment.target.trim())
-    const target = balanceAdjustment.row.account_type === 'credit_card'
-      ? (balanceAdjustment.overpayment ? entered : -entered) : entered
+    const target = isLiability
+      ? (balanceAdjustment.overpayment ? entered : (entered === 0 ? 0 : -entered))
+      : entered
     try {
       // 余额可能在打开弹窗后被其它设备改过；提交前重新取快照，保证差额和
       // 基线计算使用同一份最新数据，而不是依赖弹窗打开时的旧值。
@@ -472,6 +496,8 @@ export function AccountsPage() {
             createCategory(token, activeLedgerId, base, {
               name: BALANCE_SETTLEMENT_CATEGORY_NAME,
               kind: transactionType,
+              icon: BALANCE_SETTLEMENT_CATEGORY_ICON,
+              icon_type: 'material',
             }),
           )
           categoryId = created.entity_id
@@ -501,6 +527,8 @@ export function AccountsPage() {
             category_id: categoryId,
             account_name: row.name,
             account_id: row.id,
+            exclude_from_stats: balanceAdjustment.excludeFromStats,
+            exclude_from_budget: balanceAdjustment.excludeFromBudget,
             ...currencyFields,
           }),
         )
@@ -577,7 +605,11 @@ export function AccountsPage() {
     for (const [cur, curRows] of byCur) {
       const summary = computeCurrencySummary(curRows)
       // 详情 dialog 复用 CurrencyAssetCard,需要全部币种(含缺失汇率的)原样展示。
-      buckets.push({ currency: cur, summary, groups: computeTypeGroups(curRows, t) })
+      buckets.push({
+        currency: cur,
+        summary,
+        groups: computeTypeGroups(curRows.filter(isCountedInTotal), t),
+      })
       const eff = effectiveRateToBase(cur, effectiveBase, rates, rateOverrides)
       if (!eff) {
         missing.add(cur)
@@ -808,35 +840,74 @@ export function AccountsPage() {
           {balanceAdjustment ? (
             <div className="grid gap-3">
               {balanceAdjustment.step === 'input' ? (
-                <>
-                  <div className="text-sm text-muted-foreground">
-                    {t('accounts.balance.adjust.current', {
-                      value: balanceAdjustment.current.toFixed(2),
-                    })}
-                  </div>
-                  <div className="space-y-1">
-                    <Label>{balanceAdjustment.row.account_type === 'credit_card'
-                      ? t(balanceAdjustment.overpayment ? 'accounts.credit.overpayment' : 'accounts.bankcard.currentOwed')
-                      : t('accounts.balance.adjust.target')}</Label>
-                    {balanceAdjustment.row.account_type === 'credit_card' ? <div className="flex gap-2">
-                      <Button variant={!balanceAdjustment.overpayment ? 'default' : 'outline'}
-                        onClick={() => setBalanceAdjustment({ ...balanceAdjustment, overpayment: false })}>{t('accounts.bankcard.currentOwed')}</Button>
-                      <Button variant={balanceAdjustment.overpayment ? 'default' : 'outline'}
-                        onClick={() => setBalanceAdjustment({ ...balanceAdjustment, overpayment: true })}>{t('accounts.credit.overpayment')}</Button>
-                    </div> : null}
-                    <Input
-                      autoFocus
-                      inputMode="decimal"
-                      value={balanceAdjustment.target}
-                      onChange={(event) =>
-                        setBalanceAdjustment({
-                          ...balanceAdjustment,
-                          target: event.target.value,
-                        })
-                      }
-                    />
-                  </div>
-                </>
+                (() => {
+                  const isLiability = LIABILITY_TYPES.has(
+                    balanceAdjustment.row.account_type || '',
+                  )
+                  const overpaymentKey =
+                    balanceAdjustment.row.account_type === 'loan'
+                      ? 'accounts.loan.overpayment'
+                      : 'accounts.credit.overpayment'
+                  return (
+                    <>
+                      <div className="text-sm text-muted-foreground">
+                        {t('accounts.balance.adjust.current', {
+                          value: balanceAdjustment.current.toFixed(2),
+                        })}
+                      </div>
+                      <div className="space-y-1">
+                        <Label>
+                          {isLiability
+                            ? t(
+                                balanceAdjustment.overpayment
+                                  ? overpaymentKey
+                                  : 'accounts.bankcard.currentOwed',
+                              )
+                            : t('accounts.balance.adjust.target')}
+                        </Label>
+                        {isLiability ? (
+                          <div className="flex gap-2">
+                            <Button
+                              type="button"
+                              variant={!balanceAdjustment.overpayment ? 'default' : 'outline'}
+                              onClick={() =>
+                                setBalanceAdjustment({
+                                  ...balanceAdjustment,
+                                  overpayment: false,
+                                })
+                              }
+                            >
+                              {t('accounts.bankcard.currentOwed')}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant={balanceAdjustment.overpayment ? 'default' : 'outline'}
+                              onClick={() =>
+                                setBalanceAdjustment({
+                                  ...balanceAdjustment,
+                                  overpayment: true,
+                                })
+                              }
+                            >
+                              {t(overpaymentKey)}
+                            </Button>
+                          </div>
+                        ) : null}
+                        <Input
+                          autoFocus
+                          inputMode="decimal"
+                          value={balanceAdjustment.target}
+                          onChange={(event) =>
+                            setBalanceAdjustment({
+                              ...balanceAdjustment,
+                              target: event.target.value,
+                            })
+                          }
+                        />
+                      </div>
+                    </>
+                  )
+                })()
               ) : (
                 <>
                   <div className="text-sm">
@@ -847,6 +918,39 @@ export function AccountsPage() {
                   <p className="text-sm text-muted-foreground">
                     {t('accounts.balance.adjust.choiceHint')}
                   </p>
+                  <div className="space-y-2 rounded-lg border border-border/60 bg-muted/20 p-3">
+                    <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+                      <span>{t('accounts.balance.adjust.excludeFromStats')}</span>
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 accent-primary"
+                        checked={balanceAdjustment.excludeFromStats}
+                        onChange={(event) =>
+                          setBalanceAdjustment({
+                            ...balanceAdjustment,
+                            excludeFromStats: event.target.checked,
+                          })
+                        }
+                      />
+                    </label>
+                    <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+                      <span>{t('accounts.balance.adjust.excludeFromBudget')}</span>
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 accent-primary"
+                        checked={balanceAdjustment.excludeFromBudget}
+                        onChange={(event) =>
+                          setBalanceAdjustment({
+                            ...balanceAdjustment,
+                            excludeFromBudget: event.target.checked,
+                          })
+                        }
+                      />
+                    </label>
+                    <p className="text-xs text-muted-foreground">
+                      {t('accounts.balance.adjust.excludeHint')}
+                    </p>
+                  </div>
                 </>
               )}
             </div>

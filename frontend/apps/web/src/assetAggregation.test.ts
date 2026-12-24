@@ -1,6 +1,14 @@
-import type { ExchangeRateOverride, ExchangeRatesResponse, ReadAccount } from '@beecount/api-client'
+import type { ExchangeRateOverride, ExchangeRatesResponse, ReadAccount, WorkspaceAccount } from '@beecount/api-client'
+import { LocaleProvider } from '@beecount/ui'
 import {
+  ACCOUNT_ORDER,
+  ACCOUNT_TYPE_COLORS,
+  ACCOUNT_TYPE_GROUPS,
+  ACCOUNT_TYPE_ICON_URL,
+  AccountsPanel,
+  DEFAULT_EXCLUDE_ADJUSTMENT_TYPES,
   accountBalance,
+  accountDefaults,
   creditCardAmounts,
   convertPositiveAssetTotalsToBase,
   type AssetGroup,
@@ -8,10 +16,17 @@ import {
   computeTypeGroups,
   convertTypeTotalsToBase,
   effectiveRateToBase,
+  isCountedInTotal,
   mergeGroupsToBase,
   splitByCurrency
 } from '@beecount/web-features'
-import { describe, expect, it } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { HomeTopAccounts } from './components/dashboard/HomeTopAccounts'
+import { OverviewHero } from './components/dashboard/OverviewHero'
+import { dictionaries } from './i18n'
 
 /**
  * 资产页多币种聚合契约 —— 锁住"绝不跨币种相加"这条铁律。
@@ -332,5 +347,268 @@ describe('credit-card state and positive asset composition', () => {
     expect(result.totals.get('bank_card')).toBe(8000)
     expect(result.totals.get('credit_card_overpayment')).toBe(200)
     expect(result.negativeAssets).toBe(-200)
+  })
+})
+
+describe('exclude_from_total — 账户不计入总资产(BeeCount #651)', () => {
+  it('净资产/资产/负债与 donut 折算都跳过不计入账户，且不误报被排除币种缺失汇率', () => {
+    const rows = [
+      acc({ account_type: 'cash', currency: 'CNY', balance: 1000 }),
+      acc({ account_type: 'bank_card', currency: 'CNY', balance: 5000, exclude_from_total: true }),
+      acc({ account_type: 'loan', currency: 'CNY', balance: -3000, exclude_from_total: true }),
+      acc({ account_type: 'deposit', currency: 'USD', balance: 2000, exclude_from_total: true }),
+    ]
+    expect(isCountedInTotal(rows[0])).toBe(true)
+    expect(isCountedInTotal(rows[1])).toBe(false)
+    expect(computeCurrencySummary(rows)).toEqual({ assetTotal: 1000, liabilityTotal: 0, netWorth: 1000 })
+    const { totals, missing } = convertTypeTotalsToBase(rows, 'CNY', null, [])
+    expect([...totals.keys()]).toEqual(['cash'])
+    expect(missing).toEqual([])
+    const pos = convertPositiveAssetTotalsToBase(rows, 'CNY', null, [])
+    expect([...pos.totals.keys()]).toEqual(['cash'])
+    expect(pos.missing).toEqual([])
+  })
+
+  it('computeTypeGroups 保留不计入账户在 rows 中以便列表展示，但小计跳过不计入金额', () => {
+    const groups = computeTypeGroups(
+      [
+        acc({ name: 'A Cash', account_type: 'cash', currency: 'CNY', balance: 1000 }),
+        acc({ name: 'B Cash', account_type: 'cash', currency: 'CNY', balance: 5000, exclude_from_total: true }),
+      ],
+      (key) => key,
+    )
+    expect(groups).toHaveLength(1)
+    expect(groups[0].rows).toHaveLength(2)
+    expect(groups[0].subtotals).toEqual([{ currency: 'CNY', value: 1000 }])
+    expect(groups[0].positiveAssetTotal).toBe(1000)
+  })
+})
+
+describe('unified accounts overhaul — 4 分组 × 14 类型 & 负债溢缴对称', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('4 大分组共 14 种账户类型，包含 deposit 与 receivable 的图标与品牌色', () => {
+    expect(ACCOUNT_TYPE_GROUPS.map((g) => g.id)).toEqual([
+      'daily',
+      'liability',
+      'investment',
+      'fixed_receivable',
+    ])
+    expect(ACCOUNT_ORDER).toHaveLength(14)
+    expect(ACCOUNT_ORDER).toContain('deposit')
+    expect(ACCOUNT_ORDER).toContain('receivable')
+    expect(ACCOUNT_TYPE_COLORS.deposit).toBe('#0EA5E9')
+    expect(ACCOUNT_TYPE_COLORS.receivable).toBe('#009688')
+    expect(ACCOUNT_TYPE_ICON_URL.deposit).toBe('/icons/account/deposit.svg')
+    expect(ACCOUNT_TYPE_ICON_URL.receivable).toBe('/icons/account/receivable.svg')
+
+    const groups = computeTypeGroups(
+      [
+        acc({ name: '一年定存', account_type: 'deposit', currency: 'CNY', balance: 50000 }),
+        acc({ name: '借给小明', account_type: 'receivable', currency: 'CNY', balance: 2000 }),
+      ],
+      (k) => k,
+    )
+    expect(groups.map((g) => g.type)).toEqual(['deposit', 'receivable'])
+    expect(groups[0].color).toBe('#0EA5E9')
+    expect(groups[0].isLiability).toBe(false)
+    expect(groups[1].color).toBe('#009688')
+    expect(groups[1].isLiability).toBe(false)
+  })
+
+  it('贷款正余额溢缴与信用卡对称：计入正资产，绝不冲抵其他负债，且在资产构成中保留', () => {
+    const rows = [
+      acc({ name: '房贷', account_type: 'loan', currency: 'CNY', balance: -200_000 }),
+      acc({ name: '超额还本车贷', account_type: 'loan', currency: 'CNY', balance: 5_000 }),
+      acc({ name: '招行信用卡', account_type: 'credit_card', currency: 'CNY', balance: -10_000 }),
+      acc({ name: '中信溢缴卡', account_type: 'credit_card', currency: 'CNY', balance: 1_500 }),
+    ]
+    const summary = computeCurrencySummary(rows)
+    expect(summary.assetTotal).toBe(6_500)
+    expect(summary.liabilityTotal).toBe(-210_000)
+    expect(summary.netWorth).toBe(-203_500)
+
+    const pos = convertPositiveAssetTotalsToBase(rows, 'CNY', null, [])
+    expect(pos.totals.get('loan_overpayment')).toBe(5_000)
+    expect(pos.totals.get('credit_card_overpayment')).toBe(1_500)
+    expect(pos.totals.has('loan')).toBe(false)
+
+    const loanGroup = computeTypeGroups(rows, (k) => k).find((g) => g.type === 'loan')!
+    expect(loanGroup.subtotals).toEqual([{ currency: 'CNY', value: -200_000 }])
+    expect(loanGroup.positiveAssetTotal).toBe(5_000)
+  })
+
+  it('非日常账户默认平账排除统计与预算，日常/信用卡保持 false（兼容 #502）', () => {
+    for (const ty of ['investment', 'deposit', 'social_fund', 'insurance', 'real_estate', 'vehicle', 'receivable', 'loan']) {
+      expect(DEFAULT_EXCLUDE_ADJUSTMENT_TYPES.has(ty)).toBe(true)
+    }
+    for (const ty of ['cash', 'bank_card', 'alipay', 'wechat', 'other', 'credit_card']) {
+      expect(DEFAULT_EXCLUDE_ADJUSTMENT_TYPES.has(ty)).toBe(false)
+    }
+  })
+
+  it('AccountsPanel 渲染 4 分组、deposit/receivable/loan 卡片、tx_count、不计入角标与统一修改余额入口', () => {
+    vi.stubGlobal('window', { localStorage: { getItem: () => 'zh-CN' } })
+    const rows: WorkspaceAccount[] = [
+      {
+        id: 'acc-cash',
+        name: '零钱包',
+        account_type: 'cash',
+        currency: 'CNY',
+        initial_balance: 500,
+        balance: 500,
+        tx_count: 3,
+        last_change_id: 1,
+        ledger_id: null,
+        ledger_name: null,
+        created_by_user_id: null,
+        created_by_email: null,
+      },
+      {
+        id: 'acc-deposit',
+        name: '三年定存',
+        account_type: 'deposit',
+        currency: 'CNY',
+        initial_balance: 100_000,
+        balance: 103_200,
+        tx_count: 2,
+        exclude_from_total: true,
+        last_change_id: 1,
+        ledger_id: null,
+        ledger_name: null,
+        created_by_user_id: null,
+        created_by_email: null,
+      },
+      {
+        id: 'acc-receivable',
+        name: '报销应收',
+        account_type: 'receivable',
+        currency: 'CNY',
+        initial_balance: 1200,
+        balance: 1200,
+        tx_count: 1,
+        last_change_id: 1,
+        ledger_id: null,
+        ledger_name: null,
+        created_by_user_id: null,
+        created_by_email: null,
+      },
+      {
+        id: 'acc-loan',
+        name: '公积金房贷',
+        account_type: 'loan',
+        currency: 'CNY',
+        initial_balance: -500_000,
+        balance: -482_000,
+        tx_count: 12,
+        last_change_id: 1,
+        ledger_id: null,
+        ledger_name: null,
+        created_by_user_id: null,
+        created_by_email: null,
+      },
+    ]
+    const noop = () => undefined
+    const html = renderToStaticMarkup(
+      createElement(
+        LocaleProvider,
+        { dictionaries },
+        createElement(AccountsPanel, {
+          form: accountDefaults(),
+          rows,
+          canManage: true,
+          hideCurrencyCards: true,
+          onFormChange: noop,
+          onSave: async () => true,
+          onReset: noop,
+          onEdit: noop,
+          onAdjustBalance: noop,
+        }),
+      ),
+    )
+    expect(html).toContain('日常资金')
+    expect(html).toContain('信用与负债')
+    expect(html).toContain('投资与储蓄')
+    expect(html).toContain('固定与应收')
+    expect(html).toContain('定期存款')
+    expect(html).toContain('应收款')
+    expect(html).toContain('不计入')
+    expect(html).toContain('12 笔')
+    // 全部 4 张卡片均暴露「修改余额」按钮（含 deposit / receivable / loan）
+    expect((html.match(/修改余额/g) || []).length).toBe(4)
+  })
+
+  it('HomeTopAccounts 放开全账户类型并过滤隐藏与不计入账户；OverviewHero 跳过不计入账户', () => {
+    vi.stubGlobal('window', { localStorage: { getItem: () => 'zh-CN' } })
+    const accounts: WorkspaceAccount[] = [
+      {
+        id: 'a-inv',
+        name: '沪深300基金',
+        account_type: 'investment',
+        currency: 'CNY',
+        initial_balance: 0,
+        balance: 20_000,
+        tx_count: 8,
+        last_change_id: 1,
+        ledger_id: null,
+        ledger_name: null,
+        created_by_user_id: null,
+        created_by_email: null,
+      },
+      {
+        id: 'a-dep',
+        name: '大额存单',
+        account_type: 'deposit',
+        currency: 'CNY',
+        initial_balance: 50_000,
+        balance: 50_000,
+        tx_count: 4,
+        exclude_from_total: true,
+        last_change_id: 1,
+        ledger_id: null,
+        ledger_name: null,
+        created_by_user_id: null,
+        created_by_email: null,
+      },
+      {
+        id: 'a-hid',
+        name: '旧卡',
+        account_type: 'bank_card',
+        currency: 'CNY',
+        initial_balance: 100,
+        balance: 100,
+        tx_count: 99,
+        hidden: true,
+        last_change_id: 1,
+        ledger_id: null,
+        ledger_name: null,
+        created_by_user_id: null,
+        created_by_email: null,
+      },
+    ]
+
+    const topHtml = renderToStaticMarkup(
+      createElement(
+        LocaleProvider,
+        { dictionaries },
+        createElement(HomeTopAccounts, { accounts, currency: 'CNY' }),
+      ),
+    )
+    expect(topHtml).toContain('沪深300基金')
+    expect(topHtml).not.toContain('大额存单')
+    expect(topHtml).not.toContain('旧卡')
+
+    const heroHtml = renderToStaticMarkup(
+      createElement(
+        LocaleProvider,
+        { dictionaries },
+        createElement(OverviewHero, { ledgers: [], accounts }),
+      ),
+    )
+    // 20,000 + 100(hidden 仍计入净资产) = 20,100.00，不包含 exclude_from_total 的 50,000
+    expect(heroHtml).toContain('20,100.00')
+    expect(heroHtml).not.toContain('70,100.00')
   })
 })

@@ -14,10 +14,13 @@ import {
   useT
 } from '@beecount/ui'
 import {
+  ACCOUNT_TYPE_COLORS,
+  ACCOUNT_TYPE_ICON_URL,
   TransactionList,
   creditCardAmounts,
   formatCreditCycleRange,
   formatCreditMonthDay,
+  isCountedInTotal,
   type CreditCardStatement
 } from '@beecount/web-features'
 import {
@@ -97,12 +100,56 @@ export function AccountDetailDialog({
   }, [account?.id])
 
   const isCreditCard = (account?.account_type || '') === 'credit_card'
+  const accountType = account?.account_type || ''
+  const accountIconUrl = ACCOUNT_TYPE_ICON_URL[accountType] || ACCOUNT_TYPE_ICON_URL.other
+  const accountColor = ACCOUNT_TYPE_COLORS[accountType] || '#64748b'
+  const accountTypeKey = accountType ? `accountType.${accountType}` : ''
+  const translatedType = accountTypeKey ? t(accountTypeKey) : ''
+  const accountTypeLabel =
+    accountType && translatedType !== accountTypeKey ? translatedType : accountType
 
   return (
     <Dialog open={Boolean(account)} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="flex max-h-[85vh] max-w-2xl flex-col gap-0 overflow-hidden p-0">
         <DialogHeader className="flex flex-row items-center justify-between gap-3 border-b border-border/60 px-6 py-4">
-          <DialogTitle className="truncate">{account?.name || ''}</DialogTitle>
+          <div className="flex min-w-0 items-center gap-2.5">
+            {account ? (
+              <span
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                style={{
+                  background: `${accountColor}18`,
+                  border: `1px solid ${accountColor}40`,
+                }}
+              >
+                <img
+                  src={accountIconUrl}
+                  alt=""
+                  width={18}
+                  height={18}
+                  className="block select-none"
+                  draggable={false}
+                />
+              </span>
+            ) : null}
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <DialogTitle className="truncate">{account?.name || ''}</DialogTitle>
+              {accountTypeLabel ? (
+                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {accountTypeLabel}
+                </span>
+              ) : null}
+              {account && !isCountedInTotal(account) ? (
+                <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                  {t('accounts.excludeFromTotal.badge')}
+                </span>
+              ) : null}
+              {account?.hidden ? (
+                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {t('accounts.hidden.badge')}
+                </span>
+              ) : null}
+            </div>
+          </div>
           <DetailScopeToggle value={scope} onChange={onScopeChange} className="shrink-0" />
         </DialogHeader>
         {account ? (
@@ -507,37 +554,56 @@ function AccountStatsHeader({
 }) {
   const hasServerStats = typeof account.balance === 'number'
   const balance = hasServerStats ? account.balance! : account.initial_balance ?? 0
+  const isLoan = (account.account_type || '') === 'loan'
+  const isLoanOverpayment = isLoan && balance > 0
+  const primaryLabel = isLoan
+    ? t(isLoanOverpayment ? 'accounts.loan.overpayment' : 'accounts.bankcard.currentOwed')
+    : t('detail.stats.currentBalance')
+  const primaryValue = isLoan ? Math.abs(balance) : balance
+  const primaryTone = isLoan
+    ? isLoanOverpayment
+      ? 'text-income'
+      : balance < 0
+        ? 'text-expense'
+        : 'text-foreground'
+    : balance >= 0
+      ? 'text-foreground'
+      : 'text-expense'
 
   return (
-    <div className="grid grid-cols-3 gap-3 border-b border-border/60 bg-muted/20 px-6 py-4 text-center">
-      <div>
-        <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
-          {t('detail.stats.currentBalance')}
+    <div className="border-b border-border/60 bg-muted/20">
+      <div className="grid grid-cols-3 gap-3 px-6 py-4 text-center">
+        <div>
+          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
+            {primaryLabel}
+          </div>
+          <div className={`mt-0.5 font-mono text-base font-bold tabular-nums ${primaryTone}`}>
+            {fmtAmount(primaryValue)}
+          </div>
         </div>
-        <div
-          className={`mt-0.5 font-mono text-base font-bold tabular-nums ${
-            balance >= 0 ? 'text-foreground' : 'text-expense'
-          }`}
-        >
-          {fmtAmount(balance)}
+        <div>
+          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
+            {t('detail.stats.accumIncome')}
+          </div>
+          <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-income">
+            {fmtAmount(account.income_total ?? 0)}
+          </div>
         </div>
-      </div>
-      <div>
-        <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
-          {t('detail.stats.accumIncome')}
-        </div>
-        <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-income">
-          {fmtAmount(account.income_total ?? 0)}
-        </div>
-      </div>
-      <div>
-        <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
-          {t('detail.stats.accumExpense')}
-        </div>
-        <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-expense">
-          {fmtAmount(account.expense_total ?? 0)}
+        <div>
+          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
+            {t('detail.stats.accumExpense')}
+          </div>
+          <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-expense">
+            {fmtAmount(account.expense_total ?? 0)}
+          </div>
         </div>
       </div>
+      {isLoanOverpayment ? (
+        <div className="flex items-start gap-1.5 border-t border-border/40 bg-emerald-500/10 px-6 py-2 text-[11px] text-emerald-700 dark:text-emerald-300">
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>{t('accounts.loan.overpaymentHint')}</span>
+        </div>
+      ) : null}
     </div>
   )
 }

@@ -1,7 +1,7 @@
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts'
 import type { WorkspaceAccount } from '@beecount/api-client'
 import { Card, CardContent, CardHeader, CardTitle, useLocale, useT } from '@beecount/ui'
-import { convertPositiveAssetTotalsToBase } from '@beecount/web-features'
+import { convertPositiveAssetTotalsToBase, isCountedInTotal } from '@beecount/web-features'
 import { useMemo } from 'react'
 
 import { usePrimaryCurrencyRates } from '../../hooks/usePrimaryCurrencyRates'
@@ -11,21 +11,24 @@ interface Props {
   accounts: WorkspaceAccount[]
 }
 
-// 与 AccountsPanel 里的 TRADABLE / VALUATION 分组 + 颜色一致。
+// 与 AccountsPanel 里的 4 分组 × 14 类型配色一致。
 const TYPE_META: Record<string, { color: string; group: 'asset' | 'liability' }> = {
   cash: { color: '#10b981', group: 'asset' },
   bank_card: { color: '#3b82f6', group: 'asset' },
-  credit_card_overpayment: { color: '#ef4444', group: 'asset' },
-  credit_card: { color: '#ef4444', group: 'liability' },
   alipay: { color: '#06b6d4', group: 'asset' },
   wechat: { color: '#22c55e', group: 'asset' },
   other: { color: '#64748b', group: 'asset' },
+  credit_card_overpayment: { color: '#ef4444', group: 'asset' },
+  credit_card: { color: '#ef4444', group: 'liability' },
+  loan_overpayment: { color: '#dc2626', group: 'asset' },
+  loan: { color: '#dc2626', group: 'liability' },
+  investment: { color: '#ec4899', group: 'asset' },
+  deposit: { color: '#0EA5E9', group: 'asset' },
+  social_fund: { color: '#84cc16', group: 'asset' },
+  insurance: { color: '#14b8a6', group: 'asset' },
   real_estate: { color: '#8b5cf6', group: 'asset' },
   vehicle: { color: '#f59e0b', group: 'asset' },
-  investment: { color: '#ec4899', group: 'asset' },
-  insurance: { color: '#14b8a6', group: 'asset' },
-  social_fund: { color: '#84cc16', group: 'asset' },
-  loan: { color: '#dc2626', group: 'liability' }
+  receivable: { color: '#009688', group: 'asset' },
 }
 
 export function AssetCompositionDonut({ accounts }: Props) {
@@ -36,18 +39,29 @@ export function AssetCompositionDonut({ accounts }: Props) {
   // 各账户 balance 按 1:1 裸加($1000 当 ¥1000,issue #104 的 11,500 就是这么来的)。
   // 现在统一走 assetAggregation 铁律:按币种切分 → 每币种类型小计 × 汇率折进
   // 主币种 → 缺失汇率的整币种剔除(missing 出脚注),绝不按 1 折入。
+  const countedAccounts = useMemo(
+    () => accounts.filter(isCountedInTotal),
+    [accounts],
+  )
   const { effectiveBase, singleCurrency, needsBase, rates, rateOverrides, loading } =
-    usePrimaryCurrencyRates(accounts)
+    usePrimaryCurrencyRates(countedAccounts)
   const { totals, missing, negativeAssets } = useMemo(
-    () => convertPositiveAssetTotalsToBase(accounts, effectiveBase, rates, rateOverrides),
-    [accounts, effectiveBase, rates, rateOverrides],
+    () => convertPositiveAssetTotalsToBase(countedAccounts, effectiveBase, rates, rateOverrides),
+    [countedAccounts, effectiveBase, rates, rateOverrides],
   )
   const allRows = Array.from(totals.entries())
     .map(([type, signed]) => ({
       type,
       signed,
       value: Math.abs(signed),
-      label: type === 'credit_card_overpayment' ? t('accounts.credit.overpayment') : TYPE_META[type] ? t(`accountType.${type}` as never) : type,
+      label:
+        type === 'credit_card_overpayment'
+          ? t('accounts.credit.overpayment')
+          : type === 'loan_overpayment'
+            ? t('accounts.loan.overpayment')
+            : TYPE_META[type]
+              ? t(`accountType.${type}` as never)
+              : type,
       color: TYPE_META[type]?.color || '#94a3b8',
       group: TYPE_META[type]?.group || 'asset'
     }))
