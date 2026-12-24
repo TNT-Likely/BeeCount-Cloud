@@ -1,4 +1,6 @@
 <!-- 创建与更新 PR 请遵守 BeeCount 家族 PR 规范（质量规范见 https://github.com/TNT-Likely/BeeCount/blob/main/.agents/skills/beecount-pr/references/pr-quality.md ） / Please follow the BeeCount family PR guidelines when creating or updating a PR (see https://github.com/TNT-Likely/BeeCount/blob/main/.agents/skills/beecount-pr/references/pr-quality.md) -->
+<!-- 外部贡献提示：PR 标题请用中文 Conventional Commits（如 feat(sync): ...）；较大功能、数据库迁移或同步协议改动请先在 Issue 对齐方案再提 PR。纯文档/.github（Tier S）可免重型测试，代码/前端改动（Tier A/B）请如实填写自测，本地无法执行的项保持 [ ] 并注明原因。
+External contributor tip: use Chinese Conventional Commits for PR titles (e.g. feat(sync): ...); align larger features, DB migrations, or sync protocol changes in an Issue before coding. Docs/.github-only PRs (Tier S) skip heavy tests; code/Web UI PRs (Tier A/B) require truthful self-test notes—keep [ ] with reason if blocked locally. -->
 
 ## 变更说明 / What & Why
 
