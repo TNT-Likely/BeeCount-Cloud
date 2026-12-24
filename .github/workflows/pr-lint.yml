@@ -1,0 +1,310 @@
+name: PR Lint
+
+# 外部 PR 基础规范检查（安全模式：pull_request_target + actions/github-script，
+# 不 checkout fork 代码、不执行 PR 代码、不做 shell 插值）。
+# 仅面向外部贡献者（跳过草稿、Bot 及维护者/协作者），在发现格式缺项时发/更新一条
+# 幂等中文提示评论；全部通过后自动清理评论。
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: pr-lint-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate PR metadata & checklist
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            if (!pr) return;
+
+            if (pr.draft) {
+              core.info('skip lint: draft PR');
+              return;
+            }
+
+            const authorLogin = pr.user?.login || '';
+            if (pr.user?.type === 'Bot' || /\[bot\]$/i.test(authorLogin)) {
+              core.info(`skip lint: bot author=${authorLogin}`);
+              return;
+            }
+
+            if (['OWNER', 'MEMBER', 'COLLABORATOR'].includes(pr.author_association)) {
+              core.info(`skip lint: author_association=${pr.author_association}`);
+              return;
+            }
+
+            const { owner, repo } = context.repo;
+            const pull_number = pr.number;
+            const title = (pr.title || '').trim();
+            const body = (pr.body || '').trim();
+            const bodyNoComments = body.replace(/<!--[\s\S]*?-->/g, '');
+
+            // 1. 拉取变更文件并自动分层：Tier S（纯文档/.github）、Tier B（Web 前端 UI）、Tier A（后端/其他）
+            const files = await github.paginate(
+              github.rest.pulls.listFiles,
+              { owner, repo, pull_number, per_page: 100 },
+            );
+            const filenames = files.map(f => f.filename || '').filter(Boolean);
+
+            const isTierSFile = (f) =>
+              f.startsWith('docs/') ||
+              f.startsWith('.github/') ||
+              /\.mdx?$/i.test(f);
+
+            const isTierBFile = (f) =>
+              f.startsWith('frontend/apps/web/src/') &&
+              !/\.(test|spec)\.[jt]sx?$/i.test(f);
+
+            let tier = 'A';
+            if (filenames.length > 0 && filenames.every(isTierSFile)) {
+              tier = 'S';
+            } else if (filenames.some(isTierBFile)) {
+              tier = 'B';
+            }
+
+            const tierLabelMap = {
+              S: 'Tier S（文档 / .github 维护）',
+              A: 'Tier A（后端 / API / 通用代码）',
+              B: 'Tier B（Web 前端界面）',
+            };
+            core.info(`PR #${pull_number} classified as ${tierLabelMap[tier]} (${filenames.length} file(s))`);
+
+            const errors = [];
+            const warnings = [];
+
+            // 2. 标题校验：中文 Conventional Commits，无句末标点
+            const TITLE_RE = /^(feat|fix|refactor|style|perf|test|docs|chore|ci|revert|build)(\([a-z0-9._/-]+\))?: (.+)$/;
+            const titleMatch = title.match(TITLE_RE);
+            if (!titleMatch) {
+              errors.push(
+                '**PR 标题格式不符合规范**：请使用 Conventional Commits 格式（如 `feat(sync): 支持增量同步断点续传`、`fix(web): 修复账单筛选错位`、`docs: 补充部署说明`）。'
+              );
+            } else {
+              const subject = titleMatch[3].trim();
+              if (!/[\u4e00-\u9fff]/.test(subject)) {
+                errors.push(
+                  '**PR 标题描述需使用中文**：冒号后的主题说明请包含中文（如 `fix(sync): 修复同步游标异常`）。'
+                );
+              }
+              if (/[。.!！?？]$/.test(subject)) {
+                errors.push(
+                  '**PR 标题末尾请不要加标点**：请去掉标题结尾的句号、感叹号或问号。'
+                );
+              }
+            }
+
+            // 3. CLA 勾选校验
+            const claChecked = /^\s*[-*+]\s*\[[xX]\][^\n]*(?:贡献者许可条款|Contributor License Terms)/im.test(bodyNoComments);
+            if (!claChecked) {
+              errors.push(
+                '**请确认贡献者许可条款**：请在 PR 正文中勾选「贡献者许可条款 / Contributor License Terms」复选框（`- [x]`）。'
+              );
+            }
+
+            // 4. 按章节拆分正文，分别校验描述长度与自测情况
+            const SELF_TEST_HEADING_RE = /^(#{1,3})\s+.*(?:自测|测试情况|测试结果|验证情况|Self-?test|Testing|Verification)/i;
+            const CLA_HEADING_RE = /^(#{1,3})\s+.*(?:贡献者许可条款|Contributor License Terms)/i;
+
+            const descLines = [];
+            const selfTestLines = [];
+            let hasSelfTestSection = false;
+            let currentSection = 'desc';
+            let currentLevel = 0;
+
+            for (const line of bodyNoComments.split(/\r?\n/)) {
+              const headingMatch = line.match(/^(#{1,6})\s+/);
+              if (headingMatch) {
+                const level = headingMatch[1].length;
+                if (SELF_TEST_HEADING_RE.test(line)) {
+                  hasSelfTestSection = true;
+                  currentSection = 'selfTest';
+                  currentLevel = level;
+                  continue;
+                }
+                if (CLA_HEADING_RE.test(line)) {
+                  currentSection = 'cla';
+                  currentLevel = level;
+                  continue;
+                }
+                if (currentSection !== 'desc' && level <= currentLevel) {
+                  currentSection = 'desc';
+                  currentLevel = 0;
+                }
+              }
+              if (currentSection === 'desc') {
+                descLines.push(line);
+              } else if (currentSection === 'selfTest') {
+                selfTestLines.push(line);
+              }
+            }
+
+            const meaningfulDesc = descLines
+              .join('\n')
+              .replace(/^\s*#{1,6}\s+.*$/gm, '')
+              .replace(/^\s*[-*+]\s*\[[ xX]\].*$/gm, '')
+              .replace(/^\s*[-*_]{3,}\s*$/gm, '')
+              .replace(/^\s*(?:[-*+]|\d+\.)\s+/gm, '')
+              .replace(/^\s*(?:[-*+]|\d+\.)\s*$/gm, '')
+              .replace(/\s+/g, '')
+              .trim();
+
+            if (meaningfulDesc.length < 15) {
+              errors.push(
+                '**变更说明过短**：请在「变更说明」中简要写明改动内容与原因（去除模板标题、注释和复选框后需不少于 15 个有效字符）。'
+              );
+            }
+
+            // 5. 自测章节校验（Tier S 豁免，Tier A / Tier B 必填）
+            const selfTestText = selfTestLines.join('\n');
+            if (tier !== 'S') {
+              if (!hasSelfTestSection) {
+                errors.push(
+                  `**缺少「自测情况」说明**：当前改动判定为 ${tierLabelMap[tier]}，请补充自测方式与结果（受限于本地环境未执行时，请勾选「不适用或未执行」并说明原因）。`
+                );
+              } else {
+                const hasCheckedSelfTest = /^\s*[-*+]\s*\[[xX]\]/m.test(selfTestText);
+                const cleanedSelfTest = selfTestText
+                  .replace(/^\s*#{1,6}\s+.*$/gm, '')
+                  .replace(/^\s*[-*+]\s*\[[ xX]\].*$/gm, '')
+                  .replace(/^\s*[-*+]\s*\*\*实测基线与候选提交\s*\/\s*Baseline\s*&\s*Candidate\*\*\s*[:：]?/gm, '')
+                  .replace(/^\s*[-*+]\s*验证类型（[^）]*）\s*\/\s*Verification type[^\n]*$/gim, '')
+                  .replace(/^\s*[-*_]{3,}\s*$/gm, '')
+                  .replace(/^\s*(?:[-*+]|\d+\.)\s+/gm, '')
+                  .replace(/\s+/g, '')
+                  .trim();
+
+                if (!hasCheckedSelfTest && cleanedSelfTest.length < 8) {
+                  errors.push(
+                    '**「自测情况」尚未填写**：请按实际完成情况勾选对应验证项，或勾选「不适用或未执行」并注明原因。'
+                  );
+                }
+              }
+            }
+
+            // 6. 自测勾选自相矛盾检测（排除元复选框「不适用或未执行」及模板自带空占位符）
+            const CONTRADICTION_RE = /(?:未执行|not\s+run|未运行|无法执行|无法构建)/i;
+            const META_NA_CHECKBOX_RE = /^(?:不适用或未执行|N\/A\s+or\s+not\s+run)/i;
+            const CLA_LINE_RE = /(?:贡献者许可条款|Contributor License Terms)/i;
+
+            let hasContradiction = false;
+            for (const rawLine of bodyNoComments.split(/\r?\n/)) {
+              const m = rawLine.match(/^\s*[-*+]\s*\[[xX]\]\s*(.+)$/);
+              if (!m) continue;
+              const content = m[1].trim();
+              if (CLA_LINE_RE.test(content)) continue;
+              if (META_NA_CHECKBOX_RE.test(content)) continue;
+              const withoutEmptyPlaceholder = content
+                .replace(/不适用\s*[/／]\s*未执行\s*[:：]\s*(?=[)）])/gi, '')
+                .replace(/N\/A\s*[/／]\s*not\s+run\s*[:：]\s*(?=[)）])/gi, '');
+              if (CONTRADICTION_RE.test(withoutEmptyPlaceholder)) {
+                hasContradiction = true;
+                break;
+              }
+            }
+            if (hasContradiction) {
+              errors.push(
+                '**自测勾选存在矛盾**：检测到已勾选 `[x]` 的验证项同时标注了「未执行 / 未运行 / 无法执行 / 无法构建 / not run」；未实际执行的项请保持 `[ ]` 未勾选，并改为勾选「不适用或未执行」注明原因。'
+              );
+            }
+
+            // 7. Tier B 友好提示（非阻塞）
+            const HAS_VISUAL_EVIDENCE_RE = /!\[[^\]]*\]\([^)]+\)|<img\b|<video\b|https?:\/\/github\.com\/user-attachments\/assets\/|\.(?:png|jpe?g|gif|webp|mp4|mov)(?:[?#\s)"'>]|$)/i;
+            const uiLineMatch = bodyNoComments.match(/^\s*[-*+]\s*\[([ xX])\][^\n]*(?:UI\s*或可见行为变更|UI\s+or\s+visible\s+behavior)/im);
+            const uiChecked = Boolean(uiLineMatch && uiLineMatch[1].toLowerCase() === 'x');
+            const uiMarkedNA = Boolean(
+              uiLineMatch && /(?:不适用|N\/A)\s*[:：]\s*[^)）\s][^)\n]*/i.test(uiLineMatch[0])
+            );
+            if (tier === 'B' && !HAS_VISUAL_EVIDENCE_RE.test(bodyNoComments) && !uiChecked && !uiMarkedNA) {
+              warnings.push(
+                '本次改动涉及 Web 前端界面（`frontend/apps/web/src/`），建议在 PR 正文补充前后对比截图或短录屏；若无界面变化，可在「UI 或可见行为变更」项注明「不适用：原因」。'
+              );
+            }
+
+            // 8. 幂等处理评论（尊重维护者 TNT-Likely 已提交的正式 Review）
+            const MARKER = '<!-- beecount-pr-lint-bot -->';
+            const existingComments = await github.paginate(
+              github.rest.issues.listComments,
+              { owner, repo, issue_number: pull_number, per_page: 100 },
+            );
+            const botComment = existingComments.find(c => (c.body || '').includes(MARKER));
+
+            if (errors.length === 0 && warnings.length === 0) {
+              if (botComment) {
+                await github.rest.issues.deleteComment({
+                  owner, repo, comment_id: botComment.id,
+                });
+              }
+              core.info('pr lint passed');
+              return;
+            }
+
+            const reviews = await github.paginate(
+              github.rest.pulls.listReviews,
+              { owner, repo, pull_number, per_page: 100 },
+            );
+            const hasMaintainerReview = reviews.some(r =>
+              (r.user?.login || '').toLowerCase() === 'tnt-likely' &&
+              ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED'].includes((r.state || '').toUpperCase())
+            );
+
+            if (hasMaintainerReview) {
+              core.info(
+                `skip lint comment: TNT-Likely already submitted a formal review (errors=${errors.length}, warnings=${warnings.length})`
+              );
+              return;
+            }
+
+            const lines = [MARKER];
+            if (errors.length > 0) {
+              lines.push(
+                `感谢提交 PR！当前改动分级为 **${tierLabelMap[tier]}**，以下基础规范项还需完善，方便维护者更快完成复核：`,
+                '',
+                ...errors.map(e => `- ❌ ${e}`),
+              );
+              if (warnings.length > 0) {
+                lines.push(
+                  '',
+                  '另外有一条可选建议（不阻塞检查通过）：',
+                  ...warnings.map(w => `- 💡 ${w}`),
+                );
+              }
+              lines.push(
+                '',
+                '直接编辑 PR 标题 / 正文或推送新提交后，检查会自动重新运行；全部通过后本评论会自动清理。',
+              );
+            } else {
+              lines.push(
+                `感谢提交 PR！基础规范检查已通过（当前改动分级：**${tierLabelMap[tier]}**），补充以下友好建议（不阻塞检查通过）：`,
+                '',
+                ...warnings.map(w => `- 💡 ${w}`),
+              );
+            }
+            lines.push('', '> 🤖 自动分析，未人工复核');
+
+            const commentBody = lines.join('\n');
+            if (botComment) {
+              await github.rest.issues.updateComment({
+                owner, repo, comment_id: botComment.id, body: commentBody,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner, repo, issue_number: pull_number, body: commentBody,
+              });
+            }
+
+            if (errors.length > 0) {
+              core.setFailed(`pr lint found ${errors.length} problem(s)`);
+            } else {
+              core.info(`pr lint passed with ${warnings.length} advisory note(s)`);
+            }
