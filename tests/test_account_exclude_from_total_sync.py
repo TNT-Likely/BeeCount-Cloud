@@ -1052,5 +1052,971 @@ def test_push_and_web_write_shared_resource_broadcast_masks_initial_balance_and_
         assert web_events[0]["payload"]["hidden"] is False
         assert web_events[0]["payload"]["initialBalance"] == 0.0
     finally:
+        app.dependency_overrides.clear()
         app.state.ws_manager.broadcast_to_user = orig_broadcast
+
+
+# --------------------------------------------------------------------------- #
+# 6. /sync/full & MCP 共享账本隐私隔离（缓存不污染 + 5 个 MCP 工具）            #
+# --------------------------------------------------------------------------- #
+
+
+def test_sync_full_masks_non_owner_initial_balance_without_poisoning_cache():
+    """Editor 调 /sync/full 脱敏 initialBalance=0.0，且不污染 snapshot_cache；
+    验证 Editor 先查→Owner 后查，以及 Owner 先查→Editor 后查→Owner 再查两种顺序。
+    """
+    from src import snapshot_cache
+
+    client, _ = _make_client()
+    snapshot_cache._instance.clear()
+    try:
+        owner_app_tok = _login(client, "owner-full@t.com", device_id="d-owner-app", client_type="app")
+        owner_web_tok = _login(client, "owner-full@t.com", device_id="d-owner-web", client_type="web")
+        editor_tok = _login(client, "editor-full@t.com", device_id="d-editor", client_type="app")
+
+        hdr_owner_app = {"Authorization": f"Bearer {owner_app_tok}"}
+        hdr_owner_web = {"Authorization": f"Bearer {owner_web_tok}", "X-Device-ID": "d-owner-web"}
+        hdr_editor = {"Authorization": f"Bearer {editor_tok}", "X-Device-ID": "d-editor"}
+
+        r_lg = client.post(
+            "/api/v1/write/ledgers",
+            json={"ledger_id": "shared-full", "ledger_name": "家用", "currency": "CNY"},
+            headers=hdr_owner_web,
+        )
+        assert r_lg.status_code == 200, r_lg.text
+        _push(
+            client,
+            hdr_owner_app,
+            "shared-full",
+            "account",
+            "acc-secret",
+            {
+                "syncId": "acc-secret",
+                "name": "私房存款",
+                "type": "deposit",
+                "currency": "CNY",
+                "initialBalance": 123456.0,
+                "excludeFromTotal": True,
+            },
+            device_id="d-owner-app",
+        )
+        _push(
+            client,
+            hdr_owner_app,
+            "shared-full",
+            "account",
+            "acc-shared",
+            {
+                "syncId": "acc-shared",
+                "name": "家用卡",
+                "type": "bank_card",
+                "currency": "CNY",
+                "initialBalance": 8888.0,
+            },
+            device_id="d-owner-app",
+        )
+        # 写入一笔交易让 ledger_change_id > 0
+        _push(
+            client,
+            hdr_owner_app,
+            "shared-full",
+            "transaction",
+            "tx-full-1",
+            {
+                "syncId": "tx-full-1",
+                "type": "expense",
+                "amount": 50.0,
+                "accountId": "acc-shared",
+                "happenedAt": "2026-03-01T00:00:00+00:00",
+            },
+            device_id="d-owner-app",
+        )
+        code = client.post(
+            "/api/v1/ledgers/shared-full/invites",
+            json={"role": "editor", "expires_in_hours": 24},
+            headers=hdr_owner_web,
+        ).json()["code"]
+        assert client.post(f"/api/v1/invites/{code}/accept", headers=hdr_editor).status_code == 200
+
+        def _fetch_accounts(hdr):
+            resp = client.get("/api/v1/sync/full", params={"ledger_id": "shared-full"}, headers=hdr)
+            assert resp.status_code == 200, resp.text
+            snap = json.loads(resp.json()["snapshot"]["payload"]["content"])
+            return {a["syncId"]: a for a in snap["accounts"]}
+
+        # 顺序 1: 冷缓存下 Editor 先请求 → 必须脱敏为 0.0；随后 Owner 命中同一缓存仍拿真实值
+        ed_first = _fetch_accounts(hdr_editor)
+        assert ed_first["acc-secret"]["initialBalance"] == 0.0
+        assert ed_first["acc-shared"]["initialBalance"] == 0.0
+        assert ed_first["acc-secret"]["excludeFromTotal"] is True
+
+        ow_after_ed = _fetch_accounts(hdr_owner_app)
+        assert ow_after_ed["acc-secret"]["initialBalance"] == 123456.0
+        assert ow_after_ed["acc-shared"]["initialBalance"] == 8888.0
+
+        # 顺序 2: 清缓存后 Owner 先请求 → 真实值；Editor 后请求 → 脱敏；Owner 再请求 → 仍为真实值
+        snapshot_cache._instance.clear()
+        ow_first = _fetch_accounts(hdr_owner_app)
+        assert ow_first["acc-secret"]["initialBalance"] == 123456.0
+        ed_second = _fetch_accounts(hdr_editor)
+        assert ed_second["acc-secret"]["initialBalance"] == 0.0
+        assert ed_second["acc-shared"]["initialBalance"] == 0.0
+        ow_third = _fetch_accounts(hdr_owner_app)
+        assert ow_third["acc-secret"]["initialBalance"] == 123456.0
+        assert ow_third["acc-shared"]["initialBalance"] == 8888.0
+    finally:
+        snapshot_cache._instance.clear()
+        app.dependency_overrides.clear()
+
+
+def test_mcp_shared_ledger_privacy_guards(mcp_ctx):
+    """覆盖 5 个 MCP 工具在共享账本上的隐私防护：
+    1) list_accounts: 非 Owner 过滤 hidden & exclude_from_total 且脱敏 initial_balance=0.0
+    2) get_account_balances: 传他人 ledger_id 拒访；ledger_id=None（含 scope='visible'）仅限本人
+    3) get_net_worth_history: 传他人 ledger_id 拒访；ledger_id=None 仅限本人
+    4) reconcile_account: 传他人 ledger_id 拒访
+    5) list_changes: 非 Owner 读取 account 变更时脱敏 initialBalance / initial_balance 为 0.0，
+       且不破坏 Owner 随后读取的真实值
+    """
+    from src.mcp import workflow_tools as workflows
+
+    # Owner 建 3 个账户（普通、隐藏、不计入总资产）
+    for name, bal, hidden, excl in [
+        ("家用账户", 10000.0, False, False),
+        ("隐藏账户", 20000.0, True, False),
+        ("私人定存", 300000.0, False, True),
+    ]:
+        res = _run(
+            capabilities.manage_account(
+                mcp_ctx.user,
+                action="create",
+                ledger_id=mcp_ctx.ledger_id,
+                data=capabilities.AccountFields(
+                    name=name,
+                    account_type="bank_card",
+                    currency="CNY",
+                    initial_balance=bal,
+                    hidden=hidden,
+                    exclude_from_total=excl,
+                ),
+            )
+        )
+        assert res["status"] == "completed", res
+
+    # 注册 Editor（也有自己的个人账本与个人账户）并加入 Owner 共享账本
+    reg = mcp_ctx.client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "mcp-editor@example.com",
+            "password": "Pa$$word1!",
+            "client_type": "web",
+            "device_name": "mcp-ed",
+            "platform": "web",
+        },
+    )
+    assert reg.status_code == 200, reg.text
+    ed_auth = reg.json()
+    ed_headers = {
+        "Authorization": f"Bearer {ed_auth['access_token']}",
+        "X-Device-ID": ed_auth["device_id"],
+    }
+    ed_ledger_id = mcp_ctx.client.post(
+        "/api/v1/write/ledgers",
+        json={"ledger_name": "编辑者个人账本", "currency": "CNY"},
+        headers=ed_headers,
+    ).json()["entity_id"]
+
+    with mcp_ctx.sessions() as db:
+        editor = db.scalar(select(User).where(User.email == "mcp-editor@example.com"))
+        assert editor is not None
+        owner_ledger = db.scalar(select(Ledger).where(Ledger.external_id == mcp_ctx.ledger_id))
+        assert owner_ledger is not None
+        db.add(LedgerMember(ledger_id=owner_ledger.id, user_id=editor.id, role="editor"))
+        # 插入一条同时含 snake_case initial_balance 的历史 account SyncChange，验证双键脱敏
+        db.add(
+            SyncChange(
+                user_id=mcp_ctx.user.id,
+                ledger_id=None,
+                scope="user",
+                entity_type="account",
+                entity_sync_id="acc-legacy-snake",
+                action="upsert",
+                payload_json={
+                    "syncId": "acc-legacy-snake",
+                    "name": "老格式账户",
+                    "initialBalance": 9999.0,
+                    "initial_balance": 9999.0,
+                },
+                updated_at=datetime.now(timezone.utc),
+                updated_by_device_id="d1",
+                updated_by_user_id=mcp_ctx.user.id,
+            )
+        )
+        db.commit()
+        db.refresh(editor)
+        db.expunge(editor)
+
+    ed_acc_res = _run(
+        capabilities.manage_account(
+            editor,
+            action="create",
+            ledger_id=ed_ledger_id,
+            data=capabilities.AccountFields(
+                name="编辑者现金",
+                account_type="cash",
+                currency="CNY",
+                initial_balance=500.0,
+            ),
+        )
+    )
+    assert ed_acc_res["status"] == "completed", ed_acc_res
+    ed_acc_id = ed_acc_res["sync_ids"][0]
+
+    # 1) list_accounts: Editor 只见非隐藏且非排除账户，且 initial_balance == 0.0；Owner 全见且真实余额
+    ed_listed = rt.list_accounts(editor, ledger_id=mcp_ctx.ledger_id)
+    assert [a["name"] for a in ed_listed] == ["家用账户"]
+    assert ed_listed[0]["initial_balance"] == 0.0
+    ow_listed = {a["name"]: a for a in rt.list_accounts(mcp_ctx.user, ledger_id=mcp_ctx.ledger_id)}
+    assert set(ow_listed.keys()) == {"家用账户", "隐藏账户", "私人定存"}
+    assert ow_listed["家用账户"]["initial_balance"] == 10000.0
+    assert ow_listed["私人定存"]["initial_balance"] == 300000.0
+
+    # 2) get_account_balances: 传 Owner 的 ledger_id 必须拒绝；scope="visible" 与 "personal" 均不泄漏 Owner 账户
+    with pytest.raises(ValueError, match="Insufficient ledger role"):
+        capabilities.get_account_balances(editor, ledger_id=mcp_ctx.ledger_id)
+
+    for scope in ("personal", "visible"):
+        bal = capabilities.get_account_balances(editor, scope=scope)
+        returned_ids = {a["account_id"] for a in bal["accounts"]}
+        assert returned_ids == {ed_acc_id}
+        assert bal["totals_by_currency"]["CNY"]["net_worth"] == 500.0
+
+    # 3) get_net_worth_history: 传 Owner 的 ledger_id 必须拒绝；无参仅含 Editor 个人资产
+    with pytest.raises(ValueError, match="Insufficient ledger role"):
+        capabilities.get_net_worth_history(editor, ledger_id=mcp_ctx.ledger_id)
+    ed_hist = capabilities.get_net_worth_history(editor)
+    assert ed_hist["series"][-1]["net_worth"] == 500.0
+
+    # 4) reconcile_account: 传 Owner 的 ledger_id 必须拒绝；Owner 自己调用正常
+    owner_normal_id = ow_listed["家用账户"]["id"]
+    with pytest.raises(ValueError, match="Insufficient ledger role"):
+        workflows.reconcile_account(
+            editor,
+            ledger_id=mcp_ctx.ledger_id,
+            account_id=owner_normal_id,
+            at="2026-12-31",
+            actual_balance=10000.0,
+        )
+    owner_rec = workflows.reconcile_account(
+        mcp_ctx.user,
+        ledger_id=mcp_ctx.ledger_id,
+        account_id=owner_normal_id,
+        at="2026-12-31",
+        actual_balance=10000.0,
+    )
+    assert owner_rec["reconciled"] is True
+
+    # 5) list_changes: Editor 读到脱敏 0.0，Owner 仍读到真实值
+    ed_changes = capabilities.list_changes(editor, mcp_ctx.ledger_id)
+    ed_acct_changes = [c for c in ed_changes["items"] if c["entity_type"] == "account"]
+    assert len(ed_acct_changes) >= 4
+    for c in ed_acct_changes:
+        assert c["payload"]["initialBalance"] == 0.0
+        if "initial_balance" in c["payload"]:
+            assert c["payload"]["initial_balance"] == 0.0
+
+    ow_changes = capabilities.list_changes(mcp_ctx.user, mcp_ctx.ledger_id)
+    ow_by_sid = {
+        c["sync_id"]: c["payload"]
+        for c in ow_changes["items"]
+        if c["entity_type"] == "account"
+    }
+    assert ow_by_sid[owner_normal_id]["initialBalance"] == 10000.0
+    assert ow_by_sid["acc-legacy-snake"]["initialBalance"] == 9999.0
+    assert ow_by_sid["acc-legacy-snake"]["initial_balance"] == 9999.0
+
+
+# --------------------------------------------------------------------------- #
+# 7. AI 上下文过滤共享账本 exclude_from_total 账户                             #
+# --------------------------------------------------------------------------- #
+
+
+def test_ai_ledger_context_filters_excluded_accounts_for_shared_editor():
+    """共享账本 Editor 调 AI 上下文加载时跳过 Owner 的 exclude_from_total 与 hidden 账户；
+    Owner 自身仅跳过 hidden，仍保留 exclude_from_total 账户供自己记账。
+    """
+    from src.routers.ai.parse_tx_image import _load_ledger_context_with_hierarchy
+
+    client, TS = _make_client()
+    try:
+        owner_app_tok = _login(client, "owner-ai@t.com", device_id="d-owner-app", client_type="app")
+        owner_web_tok = _login(client, "owner-ai@t.com", device_id="d-owner-web", client_type="web")
+        editor_tok = _login(client, "editor-ai@t.com", device_id="d-editor", client_type="web")
+
+        hdr_owner_app = {"Authorization": f"Bearer {owner_app_tok}"}
+        hdr_owner_web = {"Authorization": f"Bearer {owner_web_tok}", "X-Device-ID": "d-owner-web"}
+        hdr_editor = {"Authorization": f"Bearer {editor_tok}", "X-Device-ID": "d-editor"}
+
+        assert (
+            client.post(
+                "/api/v1/write/ledgers",
+                json={"ledger_id": "shared-ai", "ledger_name": "家庭", "currency": "CNY"},
+                headers=hdr_owner_web,
+            ).status_code
+            == 200
+        )
+        for sid, name, hidden, excl in [
+            ("acc-ai-normal", "家用卡", False, False),
+            ("acc-ai-hidden", "旧卡", True, False),
+            ("acc-ai-private", "私人基金", False, True),
+        ]:
+            _push(
+                client,
+                hdr_owner_app,
+                "shared-ai",
+                "account",
+                sid,
+                {
+                    "syncId": sid,
+                    "name": name,
+                    "type": "bank_card",
+                    "currency": "CNY",
+                    "hidden": hidden,
+                    "excludeFromTotal": excl,
+                },
+                device_id="d-owner-app",
+            )
+        code = client.post(
+            "/api/v1/ledgers/shared-ai/invites",
+            json={"role": "editor", "expires_in_hours": 24},
+            headers=hdr_owner_web,
+        ).json()["code"]
+        assert client.post(f"/api/v1/invites/{code}/accept", headers=hdr_editor).status_code == 200
+
+        with TS() as db:
+            owner_id = db.scalar(select(User.id).where(User.email == "owner-ai@t.com"))
+            editor_id = db.scalar(select(User.id).where(User.email == "editor-ai@t.com"))
+            assert owner_id and editor_id
+
+            _, _, editor_accts, _ = _load_ledger_context_with_hierarchy(db, "shared-ai", editor_id)
+            _, _, owner_accts, _ = _load_ledger_context_with_hierarchy(db, "shared-ai", owner_id)
+            _, _, owner_all_accts, _ = _load_ledger_context_with_hierarchy(db, None, owner_id)
+
+        assert [name for name, _ in editor_accts] == ["家用卡"]
+        assert [name for name, _ in owner_accts] == ["家用卡", "私人基金"]
+        assert [name for name, _ in owner_all_accts] == ["家用卡", "私人基金"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+# --------------------------------------------------------------------------- #
+# 8. 共享账本 POST / PATCH 写交易拒绝非 Owner 成员传入非 Owner 字典 ID         #
+# --------------------------------------------------------------------------- #
+
+
+def test_shared_ledger_tx_write_rejects_foreign_account_and_category_ids():
+    """非 Owner Editor 向共享账本 POST / PATCH 交易时：
+    - 传入自己个人账户 / 分类 ID（不属于 ledger.user_id 字典）→ 400 拒绝
+    - 传入 Owner 合法账户 / 分类 ID 或留空 → 200 放行
+    """
+    client, _ = _make_client()
+    try:
+        owner_app_tok = _login(client, "owner-txval@t.com", device_id="d-oa", client_type="app")
+        owner_web_tok = _login(client, "owner-txval@t.com", device_id="d-ow", client_type="web")
+        editor_app_tok = _login(client, "editor-txval@t.com", device_id="d-ea", client_type="app")
+        editor_web_tok = _login(client, "editor-txval@t.com", device_id="d-ew", client_type="web")
+
+        hdr_owner_app = {"Authorization": f"Bearer {owner_app_tok}"}
+        hdr_owner_web = {"Authorization": f"Bearer {owner_web_tok}", "X-Device-ID": "d-ow"}
+        hdr_editor_app = {"Authorization": f"Bearer {editor_app_tok}"}
+        hdr_editor_web = {"Authorization": f"Bearer {editor_web_tok}", "X-Device-ID": "d-ew"}
+
+        assert (
+            client.post(
+                "/api/v1/write/ledgers",
+                json={"ledger_id": "shared-txval", "ledger_name": "家庭账本", "currency": "CNY"},
+                headers=hdr_owner_web,
+            ).status_code
+            == 200
+        )
+        # Owner 字典：账户 + 分类
+        _push(
+            client,
+            hdr_owner_app,
+            "shared-txval",
+            "account",
+            "ow-acc-1",
+            {"syncId": "ow-acc-1", "name": "家用卡1", "type": "bank_card", "currency": "CNY"},
+            device_id="d-oa",
+        )
+        _push(
+            client,
+            hdr_owner_app,
+            "shared-txval",
+            "account",
+            "ow-acc-2",
+            {"syncId": "ow-acc-2", "name": "家用卡2", "type": "bank_card", "currency": "CNY"},
+            device_id="d-oa",
+        )
+        _push(
+            client,
+            hdr_owner_app,
+            "shared-txval",
+            "category",
+            "ow-cat-1",
+            {"syncId": "ow-cat-1", "name": "买菜", "kind": "expense"},
+            device_id="d-oa",
+        )
+
+        # Editor 自己的个人字典
+        _push(
+            client,
+            hdr_editor_app,
+            "ed-personal",
+            "account",
+            "ed-acc-priv",
+            {"syncId": "ed-acc-priv", "name": "编辑者私卡", "type": "bank_card", "currency": "CNY"},
+            device_id="d-ea",
+        )
+        _push(
+            client,
+            hdr_editor_app,
+            "ed-personal",
+            "category",
+            "ed-cat-priv",
+            {"syncId": "ed-cat-priv", "name": "编辑者私分类", "kind": "expense"},
+            device_id="d-ea",
+        )
+
+        # 邀请 Editor 加入
+        code = client.post(
+            "/api/v1/ledgers/shared-txval/invites",
+            json={"role": "editor", "expires_in_hours": 24},
+            headers=hdr_owner_web,
+        ).json()["code"]
+        assert client.post(f"/api/v1/invites/{code}/accept", headers=hdr_editor_web).status_code == 200
+
+        base_tx = {
+            "base_change_id": 0,
+            "tx_type": "expense",
+            "amount": 35.0,
+            "happened_at": "2026-04-01T00:00:00+00:00",
+        }
+
+        # POST 传 Editor 个人 account_id → 400
+        r_bad_acc = client.post(
+            "/api/v1/write/ledgers/shared-txval/transactions",
+            headers=hdr_editor_web,
+            json={**base_tx, "account_id": "ed-acc-priv"},
+        )
+        assert r_bad_acc.status_code == 400, r_bad_acc.text
+
+        # POST transfer 传 Editor 个人 to_account_id → 400
+        r_bad_to = client.post(
+            "/api/v1/write/ledgers/shared-txval/transactions",
+            headers=hdr_editor_web,
+            json={
+                **base_tx,
+                "tx_type": "transfer",
+                "from_account_id": "ow-acc-1",
+                "to_account_id": "ed-acc-priv",
+            },
+        )
+        assert r_bad_to.status_code == 400, r_bad_to.text
+
+        # POST transfer 传 Editor 个人 from_account_id → 400
+        r_bad_from = client.post(
+            "/api/v1/write/ledgers/shared-txval/transactions",
+            headers=hdr_editor_web,
+            json={
+                **base_tx,
+                "tx_type": "transfer",
+                "from_account_id": "ed-acc-priv",
+                "to_account_id": "ow-acc-2",
+            },
+        )
+        assert r_bad_from.status_code == 400, r_bad_from.text
+
+        # POST 传 Editor 个人 category_id → 400
+        r_bad_cat = client.post(
+            "/api/v1/write/ledgers/shared-txval/transactions",
+            headers=hdr_editor_web,
+            json={**base_tx, "account_id": "ow-acc-1", "category_id": "ed-cat-priv"},
+        )
+        assert r_bad_cat.status_code == 400, r_bad_cat.text
+
+        # POST 传 Owner 合法 account_id & category_id → 200
+        r_ok = client.post(
+            "/api/v1/write/ledgers/shared-txval/transactions",
+            headers=hdr_editor_web,
+            json={**base_tx, "account_id": "ow-acc-1", "category_id": "ow-cat-1"},
+        )
+        assert r_ok.status_code == 200, r_ok.text
+        tx_id = r_ok.json()["entity_id"]
+
+        # PATCH 改用 Editor 个人 account_id / to_account_id / category_id → 均 400
+        for bad_patch in (
+            {"base_change_id": 0, "account_id": "ed-acc-priv"},
+            {"base_change_id": 0, "to_account_id": "ed-acc-priv"},
+            {"base_change_id": 0, "category_id": "ed-cat-priv"},
+        ):
+            r_bad_p = client.patch(
+                f"/api/v1/write/ledgers/shared-txval/transactions/{tx_id}",
+                headers=hdr_editor_web,
+                json=bad_patch,
+            )
+            assert r_bad_p.status_code == 400, r_bad_p.text
+
+        # PATCH 改用 Owner 合法 account_id 或仅改 note → 200
+        r_ok_p = client.patch(
+            f"/api/v1/write/ledgers/shared-txval/transactions/{tx_id}",
+            headers=hdr_editor_web,
+            json={"base_change_id": 0, "account_id": "ow-acc-2", "note": "合法更新"},
+        )
+        assert r_ok_p.status_code == 200, r_ok_p.text
+    finally:
+        app.dependency_overrides.clear()
+
+
+# --------------------------------------------------------------------------- #
+# 9. workspace.py 排除加入的他人共享账本 + admin target_user_id + 币种大写归一   #
+# --------------------------------------------------------------------------- #
+
+
+def test_workspace_excludes_joined_shared_ledgers_and_uses_target_user_id(monkeypatch):
+    """验证：
+    1) list_workspace_accounts 与 workspace_net_worth_history 未传 ledger_id 时
+       仅聚合 target_user_id 自有账本，排除加入的他人共享账本流水；
+    2) workspace_net_worth_history 在 admin 指定 user_id 时一致使用 target_user_id
+       拉取账户、主币种与手动汇率覆盖。
+    """
+    from src.models import UserExchangeRateProjection, UserProfile
+    from src.routers.read import workspace as workspace_router
+
+    client, TS = _make_client()
+    try:
+        owner_app_tok = _login(client, "owner-ws2@t.com", device_id="d-oa", client_type="app")
+        owner_web_tok = _login(client, "owner-ws2@t.com", device_id="d-ow", client_type="web")
+        editor_app_tok = _login(client, "editor-ws2@t.com", device_id="d-ea", client_type="app")
+        editor_web_tok = _login(client, "editor-ws2@t.com", device_id="d-ew", client_type="web")
+
+        hdr_owner_app = {"Authorization": f"Bearer {owner_app_tok}"}
+        hdr_owner_web = {"Authorization": f"Bearer {owner_web_tok}", "X-Device-ID": "d-ow"}
+        hdr_editor_app = {"Authorization": f"Bearer {editor_app_tok}"}
+        hdr_editor_web = {"Authorization": f"Bearer {editor_web_tok}", "X-Device-ID": "d-ew"}
+
+        # Owner 共享账本（故意使用同名 sync_id="acc-collide" 测试流水不被混入 Editor 个人聚合）
+        assert (
+            client.post(
+                "/api/v1/write/ledgers",
+                json={"ledger_id": "shared-ws2", "ledger_name": "家庭共享", "currency": "CNY"},
+                headers=hdr_owner_web,
+            ).status_code
+            == 200
+        )
+        _push(
+            client,
+            hdr_owner_app,
+            "shared-ws2",
+            "account",
+            "acc-collide",
+            {
+                "syncId": "acc-collide",
+                "name": "家庭卡",
+                "type": "bank_card",
+                "currency": "USD",
+                "initialBalance": 100.0,
+            },
+            device_id="d-oa",
+        )
+        _push(
+            client,
+            hdr_owner_app,
+            "shared-ws2",
+            "transaction",
+            "tx-shared-big",
+            {
+                "syncId": "tx-shared-big",
+                "type": "expense",
+                "amount": 900.0,
+                "accountId": "acc-collide",
+                "happenedAt": "2026-02-10T00:00:00+00:00",
+            },
+            device_id="d-oa",
+        )
+
+        # Editor 个人账本 + 个人账户（sync_id="acc-collide"，期初 2000，支出 100 → 余额 1900）
+        _push(
+            client,
+            hdr_editor_app,
+            "ed-own",
+            "ledger",
+            "ed-own",
+            {"syncId": "ed-own", "ledgerName": "个人", "currency": "CNY"},
+            device_id="d-ea",
+        )
+        _push(
+            client,
+            hdr_editor_app,
+            "ed-own",
+            "account",
+            "acc-collide",
+            {
+                "syncId": "acc-collide",
+                "name": "个人卡",
+                "type": "bank_card",
+                "currency": "CNY",
+                "initialBalance": 2000.0,
+            },
+            device_id="d-ea",
+        )
+        _push(
+            client,
+            hdr_editor_app,
+            "ed-own",
+            "transaction",
+            "tx-ed-1",
+            {
+                "syncId": "tx-ed-1",
+                "type": "expense",
+                "amount": 100.0,
+                "accountId": "acc-collide",
+                "happenedAt": "2026-02-15T00:00:00+00:00",
+            },
+            device_id="d-ea",
+        )
+
+        # Editor 加入 Owner 的共享账本
+        code = client.post(
+            "/api/v1/ledgers/shared-ws2/invites",
+            json={"role": "editor", "expires_in_hours": 24},
+            headers=hdr_owner_web,
+        ).json()["code"]
+        assert client.post(f"/api/v1/invites/{code}/accept", headers=hdr_editor_web).status_code == 200
+
+        # 1) Editor 个人 workspace/accounts 与 net-worth-history 必须排除 shared-ws2 的 -900 流水
+        r_acc = client.get("/api/v1/read/workspace/accounts", headers=hdr_editor_web)
+        assert r_acc.status_code == 200, r_acc.text
+        ed_acc = next(a for a in r_acc.json() if a["id"] == "acc-collide")
+        assert ed_acc["balance"] == 1900.0
+        assert ed_acc["tx_count"] == 1
+
+        r_nwh = client.get("/api/v1/read/workspace/net-worth-history", headers=hdr_editor_web)
+        assert r_nwh.status_code == 200, r_nwh.text
+        by_bucket = {s["bucket"]: s["net_worth"] for s in r_nwh.json()["series"]}
+        assert by_bucket["2026-02"] == 1900.0
+
+        # 2) Admin 模式下查询 Owner 的 net-worth-history：必须用 target_user_id 读 Owner 的账户/主币种/汇率覆盖
+        with TS() as db:
+            owner_id = db.scalar(select(User.id).where(User.email == "owner-ws2@t.com"))
+            assert owner_id is not None
+            prof = db.scalar(select(UserProfile).where(UserProfile.user_id == owner_id))
+            if prof is None:
+                db.add(UserProfile(user_id=owner_id, primary_currency="CNY"))
+            else:
+                prof.primary_currency = "CNY"
+            db.add(
+                UserExchangeRateProjection(
+                    user_id=owner_id,
+                    sync_id="rate-owner-usd",
+                    base_currency="CNY",
+                    quote_currency="USD",
+                    rate="8.0",
+                )
+            )
+            db.commit()
+
+        monkeypatch.setattr(workspace_router, "_is_admin", lambda _user: True)
+        r_admin_nwh = client.get(
+            "/api/v1/read/workspace/net-worth-history",
+            headers=hdr_editor_web,
+            params={"user_id": owner_id},
+        )
+        assert r_admin_nwh.status_code == 200, r_admin_nwh.text
+        admin_by_bucket = {s["bucket"]: s["net_worth"] for s in r_admin_nwh.json()["series"]}
+        # Owner: USD 100 - 900 = -800 USD × 8.0 = -6400 CNY
+        assert admin_by_bucket["2026-02"] == -6400.0
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_uppercase_currency_normalization_in_mutator_and_mcp(mcp_ctx):
+    """create_account / update_account 写入大写 currency；MCP 余额与净值历史对存量小写币种也归一大写。"""
+    from src.models import UserExchangeRateProjection, UserProfile
+
+    # 1) create_account 传小写带空格 " usd " → 落库 "USD"
+    created = _run(
+        capabilities.manage_account(
+            mcp_ctx.user,
+            action="create",
+            ledger_id=mcp_ctx.ledger_id,
+            data=capabilities.AccountFields(
+                name="美元户",
+                account_type="bank_card",
+                currency=" usd ",
+                initial_balance=100.0,
+            ),
+        )
+    )
+    assert created["status"] == "completed", created
+    usd_id = created["sync_ids"][0]
+    with mcp_ctx.sessions() as db:
+        row = db.get(UserAccountProjection, (mcp_ctx.user.id, usd_id))
+        assert row is not None
+        assert row.currency == "USD"
+
+    # 2) update_account 传小写带空格 " eur " → 落库 "EUR"
+    updated = _run(
+        capabilities.manage_account(
+            mcp_ctx.user,
+            action="update",
+            ledger_id=mcp_ctx.ledger_id,
+            account_id=usd_id,
+            data=capabilities.AccountFields(currency=" eur "),
+        )
+    )
+    assert updated["status"] == "completed", updated
+    with mcp_ctx.sessions() as db:
+        row = db.get(UserAccountProjection, (mcp_ctx.user.id, usd_id))
+        assert row is not None
+        assert row.currency == "EUR"
+
+        # 3) 模拟存量投影行残留小写币种 " eur "，验证 MCP get_account_balances / get_net_worth_history 仍归一为 "EUR"
+        db.add(
+            UserAccountProjection(
+                user_id=mcp_ctx.user.id,
+                sync_id="acc-legacy-eur",
+                name="老欧元户",
+                account_type="cash",
+                currency=" eur ",
+                initial_balance=50.0,
+                source_change_id=10,
+            )
+        )
+        prof = db.scalar(select(UserProfile).where(UserProfile.user_id == mcp_ctx.user.id))
+        if prof is None:
+            db.add(UserProfile(user_id=mcp_ctx.user.id, primary_currency="CNY"))
+        else:
+            prof.primary_currency = "CNY"
+        db.add(
+            UserExchangeRateProjection(
+                user_id=mcp_ctx.user.id,
+                sync_id="rate-eur",
+                base_currency="CNY",
+                quote_currency="EUR",
+                rate="8.0",
+            )
+        )
+        db.commit()
+
+    balances = capabilities.get_account_balances(mcp_ctx.user)
+    assert list(balances["totals_by_currency"].keys()) == ["EUR"]
+    assert balances["totals_by_currency"]["EUR"]["net_worth"] == 150.0
+    assert all(a["currency"] == "EUR" for a in balances["accounts"])
+
+    hist = capabilities.get_net_worth_history(mcp_ctx.user, base_currency=" cny ")
+    assert hist["currency"] == "CNY"
+    assert hist["conversion_complete"] is True
+    assert hist["missing_conversion_currencies"] == []
+    assert hist["series"][-1]["net_worth"] == 1200.0
+    assert list(hist["series_by_currency"][-1]["by_currency"].keys()) == ["EUR"]
+
+
+# --------------------------------------------------------------------------- #
+# 10. 服务端 asset <-> liability 账户类型切换守卫                               #
+# --------------------------------------------------------------------------- #
+
+
+def test_update_account_rejects_asset_liability_cross_switch():
+    """snapshot_mutator.update_account & HTTP PATCH 禁止资产/负债跨方向切换，允许同侧切换与空类型补填。"""
+    from src.snapshot_mutator import update_account
+
+    client, _ = _make_client()
+    try:
+        hdr_web = {
+            "Authorization": f"Bearer {_login(client, 'switch@t.com', device_id='d-web', client_type='web')}",
+            "X-Device-ID": "d-web",
+        }
+        assert (
+            client.post(
+                "/api/v1/write/ledgers",
+                json={"ledger_id": "lg-sw", "ledger_name": "账本", "currency": "CNY"},
+                headers=hdr_web,
+            ).status_code
+            == 200
+        )
+
+        # 创建资产户与负债户
+        bank_id = client.post(
+            "/api/v1/write/ledgers/lg-sw/accounts",
+            headers=hdr_web,
+            json={"base_change_id": 0, "name": "银行卡", "account_type": "bank_card", "currency": "CNY"},
+        ).json()["entity_id"]
+        cc_id = client.post(
+            "/api/v1/write/ledgers/lg-sw/accounts",
+            headers=hdr_web,
+            json={"base_change_id": 0, "name": "信用卡", "account_type": "credit_card", "currency": "CNY"},
+        ).json()["entity_id"]
+
+        # 跨方向切换 → HTTP 400
+        for acc_id, target_type in [
+            (bank_id, "credit_card"),
+            (bank_id, "loan"),
+            (cc_id, "bank_card"),
+            (cc_id, "deposit"),
+            (cc_id, None),
+        ]:
+            resp = client.patch(
+                f"/api/v1/write/ledgers/lg-sw/accounts/{acc_id}",
+                headers=hdr_web,
+                json={"base_change_id": 0, "account_type": target_type},
+            )
+            assert resp.status_code == 400, resp.text
+            assert "cannot switch between asset and liability account types" in resp.text
+
+        # 同侧切换 → HTTP 200
+        r_asset_ok = client.patch(
+            f"/api/v1/write/ledgers/lg-sw/accounts/{bank_id}",
+            headers=hdr_web,
+            json={"base_change_id": 0, "account_type": "deposit"},
+        )
+        assert r_asset_ok.status_code == 200, r_asset_ok.text
+
+        r_liab_ok = client.patch(
+            f"/api/v1/write/ledgers/lg-sw/accounts/{cc_id}",
+            headers=hdr_web,
+            json={"base_change_id": 0, "account_type": "loan"},
+        )
+        assert r_liab_ok.status_code == 200, r_liab_ok.text
+
+        # 旧数据 old_type 为空时允许补填为负债类型
+        snap = {
+            "accounts": [
+                {"syncId": "acc-untyped", "name": "旧账户", "type": None, "currency": "CNY"}
+            ]
+        }
+        updated = update_account(snap, "acc-untyped", {"account_type": "credit_card"})
+        assert updated["accounts"][0]["type"] == "credit_card"
+    finally:
+        app.dependency_overrides.clear()
+
+
+# --------------------------------------------------------------------------- #
+# 11. rebuild_from_snapshot 恢复 pre-0029 备份时保留既有 exclude_from_total     #
+# --------------------------------------------------------------------------- #
+
+
+def test_rebuild_from_snapshot_preserves_exclude_from_total_for_pre_0029_backup():
+    """恢复缺少 excludeFromTotal 键的 pre-0029 快照时，保留 UserAccountProjection 既有标记。"""
+    client, TS = _make_client()
+    try:
+        hdr = {"Authorization": f"Bearer {_login(client, 'rebuild-pre29@t.com')}"}
+        _push(
+            client,
+            hdr,
+            "lg-pre29",
+            "ledger",
+            "lg-pre29",
+            {"syncId": "lg-pre29", "ledgerName": "账本", "currency": "CNY"},
+        )
+        _push(
+            client,
+            hdr,
+            "lg-pre29",
+            "account",
+            "acc-keep-true",
+            {
+                "syncId": "acc-keep-true",
+                "name": "老不计入户",
+                "type": "deposit",
+                "currency": "CNY",
+                "initialBalance": 1000.0,
+                "excludeFromTotal": True,
+            },
+        )
+        _push(
+            client,
+            hdr,
+            "lg-pre29",
+            "account",
+            "acc-explicit-false",
+            {
+                "syncId": "acc-explicit-false",
+                "name": "显式重置户",
+                "type": "cash",
+                "currency": "CNY",
+                "initialBalance": 500.0,
+                "excludeFromTotal": True,
+            },
+        )
+
+        with TS() as db:
+            ledger = db.scalar(select(Ledger).where(Ledger.external_id == "lg-pre29"))
+            assert ledger is not None
+            legacy_snapshot = {
+                "ledgerName": "账本",
+                "currency": "CNY",
+                "items": [],
+                "accounts": [
+                    # pre-0029 备份：完全不含 excludeFromTotal / exclude_from_total 键
+                    {
+                        "syncId": "acc-keep-true",
+                        "name": "老不计入户(备份)",
+                        "type": "deposit",
+                        "currency": "CNY",
+                        "initialBalance": 1000.0,
+                    },
+                    # 显式带 excludeFromTotal=False → 应覆盖为 False
+                    {
+                        "syncId": "acc-explicit-false",
+                        "name": "显式重置户",
+                        "type": "cash",
+                        "currency": "CNY",
+                        "initialBalance": 500.0,
+                        "excludeFromTotal": False,
+                    },
+                    # 全新账户且不含键 → 默认 False
+                    {
+                        "syncId": "acc-new-legacy",
+                        "name": "备份新户",
+                        "type": "cash",
+                        "currency": "CNY",
+                        "initialBalance": 200.0,
+                    },
+                    # snake_case 兼容键 → 识别为 True
+                    {
+                        "syncId": "acc-snake-true",
+                        "name": "下划线键户",
+                        "type": "cash",
+                        "currency": "CNY",
+                        "initialBalance": 300.0,
+                        "exclude_from_total": True,
+                    },
+                ],
+                "categories": [],
+                "tags": [],
+                "budgets": [],
+            }
+            rebuild_from_snapshot(
+                db,
+                ledger_id=ledger.id,
+                user_id=ledger.user_id,
+                snapshot=legacy_snapshot,
+                source_change_id=123,
+            )
+            db.commit()
+
+        keep_row = _account_row(TS, "rebuild-pre29@t.com", "acc-keep-true")
+        assert keep_row.name == "老不计入户(备份)"
+        assert keep_row.exclude_from_total is True
+
+        reset_row = _account_row(TS, "rebuild-pre29@t.com", "acc-explicit-false")
+        assert reset_row.exclude_from_total is False
+
+        new_row = _account_row(TS, "rebuild-pre29@t.com", "acc-new-legacy")
+        assert new_row.exclude_from_total is False
+
+        snake_row = _account_row(TS, "rebuild-pre29@t.com", "acc-snake-true")
+        assert snake_row.exclude_from_total is True
+    finally:
         app.dependency_overrides.clear()

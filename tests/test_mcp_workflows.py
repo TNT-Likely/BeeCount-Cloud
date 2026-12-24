@@ -460,13 +460,20 @@ def test_shared_dictionary_reads_and_ai_context_use_ledger_owner(ledger):
         db.commit()
         _, accounts, _ = _load_ledger_context(db, ledger.ledger_id, member.id)
     assert any(name == "Shared owner cash" for name, _ in accounts)
-    assert any(item["id"] == aid for item in rt.list_accounts(member, ledger_id=ledger.ledger_id))
+    member_accounts = rt.list_accounts(member, ledger_id=ledger.ledger_id)
+    shared_acct = next(item for item in member_accounts if item["id"] == aid)
+    assert shared_acct["initial_balance"] == 0.0
     assert not any(
-        item["id"] == aid for item in capabilities.get_account_balances(member)["accounts"]
+        item["account_id"] == aid for item in capabilities.get_account_balances(member)["accounts"]
     )
-    shared_history = capabilities.get_net_worth_history(member, ledger_id=ledger.ledger_id)
-    assert shared_history["series"][-1]["net_worth"] == 1000
-    assert shared_history["coverage"]["partial"] is True
+    assert not any(
+        item["account_id"] == aid
+        for item in capabilities.get_account_balances(member, scope="visible")["accounts"]
+    )
+    with pytest.raises(ValueError, match="Insufficient ledger role"):
+        capabilities.get_account_balances(member, ledger_id=ledger.ledger_id)
+    with pytest.raises(ValueError, match="Insufficient ledger role"):
+        capabilities.get_net_worth_history(member, ledger_id=ledger.ledger_id)
 
 
 def test_foreign_transfer_amounts_are_never_added_as_base_currency(ledger):

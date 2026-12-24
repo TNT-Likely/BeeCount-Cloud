@@ -18,7 +18,11 @@ import { useAuth } from '../../context/AuthContext'
 import { useShowTransactionTime } from '../../hooks/useShowTransactionTime'
 import { useLedgers } from '../../context/LedgersContext'
 import { useSharedLedgerResources } from '../../context/SharedLedgerResourcesContext'
-import { bundleToReadResources } from '../../lib/shared-ledger-mappers'
+import {
+  bundleToReadResources,
+  filterTransactionAccounts,
+  isSharedEditorLedger,
+} from '../../lib/shared-ledger-mappers'
 
 import { CheckSquare, Download, SlidersHorizontal } from 'lucide-react'
 
@@ -525,10 +529,8 @@ export function TransactionsPage() {
     () => ledgers.find((l) => l.ledger_id === txContextLedgerId) || null,
     [ledgers, txContextLedgerId],
   )
-  const txIsSharedEditor = Boolean(
-    txContextLedger?.is_shared && txContextLedger.role !== 'owner',
-  )
-  const { bundle: sharedBundle } = useSharedLedgerResources(
+  const txIsSharedEditor = isSharedEditorLedger(txContextLedger)
+  const { bundle: sharedBundle, isLoading: sharedResourcesLoading } = useSharedLedgerResources(
     txIsSharedEditor ? txContextLedgerId : null,
   )
   const sharedAsRead = useMemo(
@@ -538,14 +540,23 @@ export function TransactionsPage() {
 
   // v30 多币种(币种优先联动):账户下拉按表单所选币种过滤(默认=账本本位币,
   // 与旧行为一致;选了 JPY → 只显示 JPY 账户)。
+  // 共享账本非 Owner(Editor)视角过滤 Owner 的 hidden 与 exclude_from_total 账户,
+  // 编辑历史交易时钉住该笔交易当前引用的账户。
   const txFormCurrency = (txForm.currency || txWriteLedgerCurrency).toUpperCase()
   const txWriteAccounts = useMemo(() => {
-    const source =
-      txIsSharedEditor && sharedBundle ? sharedAsRead.accounts : txDictionaryAccounts
-    return source.filter((row) => {
-      const currency = (row.currency || 'CNY').trim().toUpperCase()
-      if (currency !== txFormCurrency) return false
-      return true
+    const source = txIsSharedEditor
+      ? (sharedBundle ? sharedAsRead.accounts : [])
+      : txDictionaryAccounts
+    return filterTransactionAccounts({
+      accounts: source,
+      currency: txFormCurrency,
+      isSharedEditor: txIsSharedEditor,
+      editing: Boolean(txForm.editingId),
+      pinnedAccountNames: [
+        txForm.account_name,
+        txForm.from_account_name,
+        txForm.to_account_name,
+      ],
     })
   }, [
     txDictionaryAccounts,
@@ -553,6 +564,10 @@ export function TransactionsPage() {
     txIsSharedEditor,
     sharedBundle,
     sharedAsRead.accounts,
+    txForm.editingId,
+    txForm.account_name,
+    txForm.from_account_name,
+    txForm.to_account_name,
   ])
   const txWriteCategories =
     txIsSharedEditor && sharedBundle ? sharedAsRead.categories : txDictionaryCategories
@@ -1887,7 +1902,9 @@ export function TransactionsPage() {
                 // 的 tx 不显示 chip。
                 showCreator={Boolean(txContextLedger?.is_shared)}
                 currentUserId={profileMe?.user_id || null}
-                dictionariesLoading={txDictionaryLoading}
+                dictionariesLoading={
+                  txDictionaryLoading || (txIsSharedEditor && sharedResourcesLoading)
+                }
                 onFormChange={setTxForm}
                 dialogOpen={txDialogOpen}
                 onDialogOpenChange={setTxDialogOpen}

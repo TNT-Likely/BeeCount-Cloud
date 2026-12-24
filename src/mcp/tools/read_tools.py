@@ -363,9 +363,17 @@ def list_categories(user: User, *, kind: str | None = None, ledger_id: str | Non
 def list_accounts(user: User, *, account_type: str | None = None, ledger_id: str | None = None) -> list[dict[str, Any]]:
     """列账户。account_type 可选 'bank_card' / 'credit_card' / 'cash' / 等。"""
     with SessionLocal() as db:
-        query = select(UserAccountProjection).where(UserAccountProjection.user_id == _dictionary_owner(db, user, ledger_id))
+        owner_id = _dictionary_owner(db, user, ledger_id)
+        is_owner = owner_id == user.id
+        query = select(UserAccountProjection).where(UserAccountProjection.user_id == owner_id)
         if account_type:
             query = query.where(UserAccountProjection.account_type == account_type)
+        if not is_owner:
+            # 共享账本非 Owner 成员过滤隐藏与不计入总资产的私人账户,并脱敏期初余额。
+            query = query.where(
+                UserAccountProjection.hidden.is_(False),
+                UserAccountProjection.exclude_from_total.is_(False),
+            )
         rows = db.scalars(query).all()
         seen: dict[str, UserAccountProjection] = {}
         for r in rows:
@@ -377,7 +385,7 @@ def list_accounts(user: User, *, account_type: str | None = None, ledger_id: str
                 "name": r.name,
                 "account_type": r.account_type,
                 "currency": r.currency,
-                "initial_balance": float(r.initial_balance or 0),
+                "initial_balance": float(r.initial_balance or 0) if is_owner else 0.0,
                 "hidden": bool(r.hidden),
                 "exclude_from_total": bool(r.exclude_from_total),
                 "bank_name": r.bank_name,

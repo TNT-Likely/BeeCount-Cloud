@@ -49,6 +49,8 @@ from ...models import (
     SyncChange,
     SyncPushIdempotency,
     User,
+    UserAccountProjection,
+    UserCategoryProjection,
 )
 from ...schemas import (
     WriteAccountCreateRequest,
@@ -1231,6 +1233,64 @@ def _payload_with_actor(
     return merged
 
 
+def _validate_shared_ledger_tx_references(
+    *,
+    db: Session,
+    ledger: Ledger,
+    current_user: User,
+    payload: dict[str, Any],
+) -> None:
+    """共享账本写交易防御性校验:非 Owner 成员传入的 account_id / from_account_id
+    / to_account_id / category_id 必须归属账本 Owner 的字典,防止 Editor 将个人
+    账户或分类 ID 写入 Owner 的共享账本。
+    """
+    if current_user.id == ledger.user_id:
+        return
+
+    account_ids: dict[str, str] = {}
+    for field in ("account_id", "from_account_id", "to_account_id"):
+        raw = payload.get(field)
+        if isinstance(raw, str) and raw.strip():
+            account_ids[field] = raw.strip()
+
+    if account_ids:
+        existing_accounts = set(
+            db.scalars(
+                select(UserAccountProjection.sync_id).where(
+                    UserAccountProjection.user_id == ledger.user_id,
+                    UserAccountProjection.sync_id.in_(set(account_ids.values())),
+                )
+            ).all()
+        )
+        for field, sid in account_ids.items():
+            if sid not in existing_accounts:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"write validation failed: {field} does not belong to "
+                        "ledger owner's accounts"
+                    ),
+                )
+
+    raw_cat = payload.get("category_id")
+    if isinstance(raw_cat, str) and raw_cat.strip():
+        cat_sid = raw_cat.strip()
+        exists_cat = db.scalar(
+            select(UserCategoryProjection.sync_id).where(
+                UserCategoryProjection.user_id == ledger.user_id,
+                UserCategoryProjection.sync_id == cat_sid,
+            )
+        )
+        if exists_cat is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "write validation failed: category_id does not belong to "
+                    "ledger owner's categories"
+                ),
+            )
+
+
 def _assert_can_modify_entity(
     *,
     db: Session,  # noqa: ARG001 — retained for signature compat
@@ -1351,5 +1411,6 @@ __all__ = [
     '_normalize_currency',
     '_normalize_ledger_name',
     '_payload_with_actor',
+    '_validate_shared_ledger_tx_references',
     '_assert_can_modify_entity',
 ]

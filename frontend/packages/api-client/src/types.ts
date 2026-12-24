@@ -746,6 +746,7 @@ export type SharedAccountItem = {
   billing_day_rule?: CreditBillingDayRule | null
   bank_name: string | null
   card_last_four: string | null
+  hidden?: boolean
   exclude_from_total?: boolean
 }
 

@@ -11,6 +11,7 @@
 import type {
   ReadAccount,
   ReadCategory,
+  ReadLedger,
   ReadTag,
   SharedAccountItem,
   SharedCategoryItem,
@@ -58,6 +59,7 @@ export function sharedAccountToReadAccount(a: SharedAccountItem): ReadAccount {
     billing_day_rule: a.billing_day_rule ?? null,
     bank_name: a.bank_name,
     card_last_four: a.card_last_four,
+    hidden: a.hidden ?? false,
     exclude_from_total: a.exclude_from_total ?? false,
   }
 }
@@ -87,4 +89,44 @@ export function bundleToReadResources(bundle: SharedResourcesBundle | null) {
     accounts: bundle.accounts.map(sharedAccountToReadAccount),
     tags: bundle.tags.map(sharedTagToReadTag),
   }
+}
+
+/** 仅当目标账本是共享账本且当前用户不是 Owner 时，进入共享账本 Editor/非 Owner 资源视角。 */
+export function isSharedEditorLedger(
+  ledger: Pick<ReadLedger, 'is_shared' | 'role'> | null | undefined,
+): boolean {
+  return Boolean(ledger?.is_shared && ledger.role !== 'owner')
+}
+
+/**
+ * 过滤记账/编辑交易的候选账户：
+ * - 始终按所选币种精确过滤（缺省按 CNY）。
+ * - Owner 视角保留全部同币种账户（`TransactionsPanel` 内部负责隐藏账户的排除与历史钉住，
+ *   Owner 自己的 `exclude_from_total` 账户仍可正常记账与转账）。
+ * - 共享账本非 Owner（Editor）视角过滤掉 Owner 的 `hidden` 和 `exclude_from_total` 账户，
+ *   仅在编辑已有交易时钉住该笔交易当前引用的历史账户，避免回显缺失或保存丢失 account_id。
+ */
+export function filterTransactionAccounts<T extends ReadAccount>(opts: {
+  accounts: ReadonlyArray<T>
+  currency: string
+  isSharedEditor: boolean
+  editing?: boolean
+  pinnedAccountNames?: ReadonlyArray<string | null | undefined>
+}): T[] {
+  const wantedCurrency = (opts.currency || 'CNY').trim().toUpperCase()
+  const pinned = new Set(
+    opts.editing
+      ? (opts.pinnedAccountNames ?? [])
+          .map((name) => (name || '').trim().toLowerCase())
+          .filter((name) => name.length > 0)
+      : [],
+  )
+  return opts.accounts.filter((row) => {
+    const rowCurrency = (row.currency || 'CNY').trim().toUpperCase()
+    if (rowCurrency !== wantedCurrency) return false
+    if (!opts.isSharedEditor) return true
+    if (!row.hidden && !row.exclude_from_total) return true
+    const nameKey = (row.name || '').trim().toLowerCase()
+    return nameKey.length > 0 && pinned.has(nameKey)
+  })
 }

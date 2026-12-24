@@ -34,7 +34,11 @@ import { useAttachmentCache } from '../context/AttachmentCacheContext'
 import { useAuth } from '../context/AuthContext'
 import { useLedgers } from '../context/LedgersContext'
 import { localizeError } from '../i18n/errors'
-import { bundleToReadResources } from '../lib/shared-ledger-mappers'
+import {
+  bundleToReadResources,
+  filterTransactionAccounts,
+  isSharedEditorLedger,
+} from '../lib/shared-ledger-mappers'
 import { onOpenEditCategory, onOpenEditTx, onOpenNewTx } from '../lib/txDialogEvents'
 
 /**
@@ -118,8 +122,8 @@ export function GlobalEditDialogs() {
       setRefsLoading(true)
       try {
         const targetLedger = ledgers.find((l) => l.ledger_id === ledgerId)
-        if (targetLedger?.is_shared) {
-          // 共享账本必须使用账本 Owner 的分类 / 账户 / 标签，避免混入当前 Editor 自己的资源
+        if (isSharedEditorLedger(targetLedger)) {
+          // 共享账本（非 Owner 成员）必须使用账本 Owner 的分类 / 账户 / 标签，避免混入当前 Editor 自己的资源
           const bundle = await fetchSharedResources(token, ledgerId)
           const mapped = bundleToReadResources(bundle)
           setEditTxAccounts(mapped.accounts as unknown as WorkspaceAccount[])
@@ -445,6 +449,20 @@ export function GlobalEditDialogs() {
     notifySuccess,
   ])
 
+  const editTxTargetLedger = ledgers.find((l) => l.ledger_id === editTxLedgerId)
+  const editTxIsSharedEditor = isSharedEditorLedger(editTxTargetLedger)
+  const filteredEditTxAccounts = filterTransactionAccounts({
+    accounts: editTxAccounts,
+    currency: editTxForm.currency || editTxBase,
+    isSharedEditor: editTxIsSharedEditor,
+    editing: Boolean(editTxForm.editingId),
+    pinnedAccountNames: [
+      editTxForm.account_name,
+      editTxForm.from_account_name,
+      editTxForm.to_account_name,
+    ],
+  })
+
   return (
     <>
       <TransactionsPanel
@@ -456,12 +474,7 @@ export function GlobalEditDialogs() {
       total={0}
       page={1}
       pageSize={20}
-      accounts={editTxAccounts.filter((a) => {
-        // 币种优先联动:账户下拉只显示「表单所选币种(默认=账本主币种)」的
-        // 账户,防止选出币种与账户不一致的组合(与 TransactionsPage 同规则)
-        const wanted = (editTxForm.currency || editTxBase).toUpperCase()
-        return ((a.currency || 'CNY').trim().toUpperCase()) === wanted
-      })}
+      accounts={filteredEditTxAccounts}
       categories={editTxCategories}
       tags={editTxTags}
       ledgerOptions={ledgerOptions}

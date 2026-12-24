@@ -633,12 +633,12 @@ def reconcile_account(
     if not math.isfinite(actual_balance):
         raise ValueError("actual_balance must be finite")
     with rt.SessionLocal() as db:
-        ledger = require_ledger(db, user, ledger_id)
+        ledger = require_ledger(db, user, ledger_id, owner=True)
         owner = ledger.user_id
         owner_ledgers = [led for led in rt.live_ledgers(db, user.id) if led.user_id == owner]
         cutoff = date_boundary(at, end=True, time_zone=time_zone)
         # Accounts are user-global; the selected ledger only establishes owner/authorization.
-        balances = get_account_balances(user, at=at, time_zone=time_zone, scope="visible")
+        balances = get_account_balances(user, at=at, time_zone=time_zone, scope="personal")
         matches = [
             item
             for item in balances["accounts"]
@@ -696,7 +696,7 @@ def save_reconciliation_checkpoint(
     ):
         raise ValueError("coverage_from must precede the checkpoint end")
     with wt.SessionLocal() as db:
-        ledger = require_ledger(db, user, ledger_id, write=True)
+        ledger = require_ledger(db, user, ledger_id, owner=True)
         db.expunge(ledger)
     return save_record(
         user,

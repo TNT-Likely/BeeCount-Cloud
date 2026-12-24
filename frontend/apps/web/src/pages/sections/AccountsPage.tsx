@@ -18,6 +18,7 @@ import {
   type ExchangeRatesResponse,
   type NetWorthHistory,
   type ReadAccount,
+  type ReadLedger,
   type WorkspaceAccount,
   type WorkspaceTag,
   type WorkspaceTransaction,
@@ -33,6 +34,11 @@ import {
   DialogFooter,
   Input,
   Label,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   useT,
   useToast,
 } from '@beecount/ui'
@@ -55,6 +61,7 @@ import {
   resolveCurrencyFields,
   splitByCurrency,
   type AccountForm,
+  type AssetGroup,
   type CreditCardStatement,
   type CurrencyBucket,
 } from '@beecount/web-features'
@@ -88,6 +95,145 @@ type BalanceAdjustmentDraft = {
   overpayment: boolean
   excludeFromStats: boolean
   excludeFromBudget: boolean
+  targetLedgerId: string
+}
+
+/**
+ * 解析账户页写操作使用的自有账本：
+ * - 优先使用当前激活账本，但仅当当前用户是 Owner 且该账本为个人（非共享）账本；
+ * - 否则优先挑选任一非共享的自有账本（避免对加入的共享账本发起写操作 403，
+ *   也避免把个人「平账」流水泄露进共享家庭账本）；
+ * - 若用户仅拥有共享账本，则退回第一个 role === 'owner' 的账本；
+ * - 若用户没有任何自有账本，返回 null（由界面禁用写入口并提示错误）。
+ */
+export function resolveOwnerWriteLedger(
+  ledgers: ReadonlyArray<ReadLedger>,
+  activeLedgerId?: string | null,
+): ReadLedger | null {
+  const currentLedger = activeLedgerId
+    ? ledgers.find((l) => l.ledger_id === activeLedgerId) ?? null
+    : null
+  if (currentLedger && currentLedger.role === 'owner' && !currentLedger.is_shared) {
+    return currentLedger
+  }
+  return (
+    ledgers.find((l) => l.role === 'owner' && !l.is_shared) ??
+    ledgers.find((l) => l.role === 'owner') ??
+    null
+  )
+}
+
+/** 仅统计计入总资产账户涉及的币种集合（缺省归一为 CNY，与 splitByCurrency 口径一致）。 */
+export function distinctCountedCurrencies(rows: ReadonlyArray<ReadAccount>): Set<string> {
+  const distinct = new Set<string>()
+  for (const account of rows) {
+    if (!isCountedInTotal(account)) continue
+    const cur = (account.currency || 'CNY').trim().toUpperCase()
+    if (cur) distinct.add(cur)
+  }
+  return distinct
+}
+
+export type ConvertedAssetSummary =
+  | null
+  | { needsBase: true }
+  | {
+      needsBase: false
+      base: string
+      singleCurrency: boolean
+      netWorth: number
+      assetTotal: number
+      liabilityTotal: number
+      mergedGroups: AssetGroup[]
+      buckets: CurrencyBucket[]
+      missing: string[]
+      rateDate: string | undefined
+    }
+
+/**
+ * 资产页统一折算汇总纯计算：
+ * - 先过滤 `isCountedInTotal`，避免被标记「不计入总资产」的外币账户触发伪多币种 / 缺失汇率告警；
+ * - 若所有账户都标记为不计入总资产（`rows.length > 0 && countedRows.length === 0`），
+ *   返回干净的 0.00 单币种汇总（保持 KPI 卡可见，不触发 needsBase 引导）。
+ */
+export function computeConvertedAssetSummary(opts: {
+  rows: ReadonlyArray<ReadAccount>
+  base: string
+  rates: ExchangeRatesResponse | null
+  rateOverrides: ExchangeRateOverride[]
+  t: (key: string) => string
+}): ConvertedAssetSummary {
+  const { rows, base, rates, rateOverrides, t } = opts
+  if (rows.length === 0) return null
+
+  const countedRows = rows.filter(isCountedInTotal)
+  if (countedRows.length === 0) {
+    const fallbackBase = (base || rows[0].currency || 'CNY').trim().toUpperCase()
+    return {
+      needsBase: false,
+      base: fallbackBase,
+      singleCurrency: true,
+      netWorth: 0,
+      assetTotal: 0,
+      liabilityTotal: 0,
+      mergedGroups: [],
+      buckets: [],
+      missing: [],
+      rateDate: undefined,
+    }
+  }
+
+  const byCur = splitByCurrency(countedRows)
+  // 单币种一律折算到该唯一币种(折算率恒 1、零误差)—— 即使主币种已设且不同:
+  // 否则单币种外币用户的汇率永远不会被拉(下方只在 ≥2 币种时拉),整币种会被
+  // 剔成 0(#104 同族口径问题)。多币种用主币种;未设主币种则无从折算(needsBase)。
+  const effectiveBase = (byCur.size === 1 ? [...byCur.keys()][0] : base).trim().toUpperCase()
+  if (!effectiveBase) return { needsBase: true }
+  // 单币种(effectiveBase 即本币 且 仅 1 种)不显汇率脚注 / ≈ 前缀。
+  const singleCurrency = byCur.size === 1
+
+  const buckets: CurrencyBucket[] = []
+  let netWorth = 0
+  let assetTotal = 0
+  let liabilityTotal = 0
+  const missing = new Set<string>()
+  for (const [cur, curRows] of byCur) {
+    const summary = computeCurrencySummary(curRows)
+    // 详情 dialog 复用 CurrencyAssetCard,需要全部计入币种(含缺失汇率的)原样展示。
+    buckets.push({
+      currency: cur,
+      summary,
+      groups: computeTypeGroups(curRows, t),
+    })
+    const eff = effectiveRateToBase(cur, effectiveBase, rates, rateOverrides)
+    if (!eff) {
+      missing.add(cur)
+      continue
+    }
+    netWorth += summary.netWorth * eff.rate
+    assetTotal += summary.assetTotal * eff.rate
+    liabilityTotal += summary.liabilityTotal * eff.rate
+  }
+  // donut 与上面总额同口径:mergeGroupsToBase 内部对缺失汇率币种同样剔除。
+  const mergedGroups = mergeGroupsToBase(buckets, effectiveBase, rates, rateOverrides)
+  return {
+    needsBase: false,
+    base: effectiveBase,
+    // 单币种不带「按汇率折算」语义:不显 ≈ / 脚注(rateDate 置 undefined)。
+    singleCurrency,
+    netWorth,
+    assetTotal,
+    liabilityTotal,
+    mergedGroups,
+    buckets: buckets.sort(
+      (a, b) =>
+        b.summary.assetTotal +
+        Math.abs(b.summary.liabilityTotal) -
+        (a.summary.assetTotal + Math.abs(a.summary.liabilityTotal)),
+    ),
+    missing: [...missing].sort(),
+    rateDate: singleCurrency ? undefined : rates?.rate_date,
+  }
 }
 
 // 资产汇总卡内「构成 / 走势」tab 的设备级持久化(key/类型见 assetViewPrefs)。
@@ -119,6 +265,16 @@ export function AccountsPage() {
   const { retryOnConflict, isWriteConflict } = useLedgerWrite()
 
   const base = profileMe?.primary_currency || ''
+  const ownerLedgers = useMemo(
+    () => ledgers.filter((ledger) => ledger.role === 'owner'),
+    [ledgers],
+  )
+  const ownerWriteLedger = useMemo(
+    () => resolveOwnerWriteLedger(ledgers, activeLedgerId),
+    [ledgers, activeLedgerId],
+  )
+  const ownerWriteLedgerId = ownerWriteLedger?.ledger_id || ''
+  const canManageAccounts = Boolean(ownerWriteLedgerId)
 
   // 主要数据走 PageDataCache —— 切走再切回来立刻显示上次的值,不闪烁。
   // rows 用 WorkspaceAccount(包含 tx_count / balance 等聚合字段),删除前需要
@@ -213,13 +369,9 @@ export function AccountsPage() {
         })
         .catch(() => undefined)
 
-      // 只有"主币种存在 + 账户涉及 ≥2 种币种"才需要折算卡。其余情况清空缓存,
-      // 让卡不渲染。汇率请求任一失败置 null,不影响账户列表正常展示。
-      const distinct = new Set<string>()
-      for (const a of accountRows) {
-        const cur = (a.currency || '').toUpperCase()
-        if (cur) distinct.add(cur)
-      }
+      // 只有"主币种存在 + 计入总资产的账户涉及 ≥2 种币种"才需要折算卡。
+      // 仅由不计入总资产的外币账户造成的伪多币种不得请求汇率或冲刷 accounts:rates:${base} 缓存。
+      const distinct = distinctCountedCurrencies(accountRows)
       if (base && distinct.size >= 2) {
         const [r, o] = await Promise.all([
           fetchExchangeRates(token, base).catch(() => null),
@@ -234,7 +386,7 @@ export function AccountsPage() {
     } catch (err) {
       notifyError(err)
     }
-  }, [token, base, activeLedgerId, notifyError])
+  }, [token, base, notifyError])
 
   useEffect(() => {
     void refresh()
@@ -296,8 +448,8 @@ export function AccountsPage() {
   }, [populateEditForm])
 
   const onSave = async (): Promise<boolean> => {
-    if (!activeLedgerId) {
-      toast.error(t('shell.selectLedgerFirst'), t('notice.error'))
+    if (!ownerWriteLedgerId) {
+      toast.error(t('accounts.error.ownerLedgerRequired'), t('notice.error'))
       return false
     }
     const trimmedName = form.name.trim()
@@ -379,10 +531,10 @@ export function AccountsPage() {
         // 不计入总资产(BeeCount #651):新建/编辑均可设置。
         exclude_from_total: form.exclude_from_total,
       }
-      await retryOnConflict(activeLedgerId, (base) =>
+      await retryOnConflict(ownerWriteLedgerId, (base) =>
         form.editingId
-          ? updateAccount(token, activeLedgerId, form.editingId, base, payload)
-          : createAccount(token, activeLedgerId, base, payload)
+          ? updateAccount(token, ownerWriteLedgerId, form.editingId, base, payload)
+          : createAccount(token, ownerWriteLedgerId, base, payload)
       )
       setForm(accountDefaults())
       await refresh()
@@ -404,13 +556,13 @@ export function AccountsPage() {
   // hidden=false(对齐产品设计:恢复"即时生效,卡片回到在用分区")。
   // 入参用 ReadAccount(跟 AccountsPanel.onRestore 的回调签名对齐,只用得到 id)。
   const onRestore = async (row: ReadAccount) => {
-    if (!activeLedgerId) {
-      toast.error(t('shell.selectLedgerFirst'), t('notice.error'))
+    if (!ownerWriteLedgerId) {
+      toast.error(t('accounts.error.ownerLedgerRequired'), t('notice.error'))
       return
     }
     try {
-      await retryOnConflict(activeLedgerId, (base) =>
-        updateAccount(token, activeLedgerId, row.id, base, { hidden: false }),
+      await retryOnConflict(ownerWriteLedgerId, (base) =>
+        updateAccount(token, ownerWriteLedgerId, row.id, base, { hidden: false }),
       )
       await refresh()
       notifySuccess(t('notice.accountRestored'))
@@ -423,19 +575,24 @@ export function AccountsPage() {
   }
 
   const openBalanceAdjustment = (row: ReadAccount) => {
+    if (!ownerWriteLedgerId) {
+      toast.error(t('accounts.error.ownerLedgerRequired'), t('notice.error'))
+      return
+    }
     const workspaceRow = rows.find((item) => item.id === row.id) || (row as WorkspaceAccount)
     const current = workspaceRow.balance ?? workspaceRow.initial_balance ?? 0
     const isLiability = LIABILITY_TYPES.has(row.account_type || '')
     const defaultExclude = DEFAULT_EXCLUDE_ADJUSTMENT_TYPES.has(row.account_type || '')
     setBalanceAdjustment({
       row: workspaceRow,
-      target: (isLiability ? Math.abs(current) : current).toFixed(2),
+      target: formatAmountInput(isLiability ? Math.abs(current) : current, row.currency),
       overpayment: current > 0,
       current,
       difference: null,
       step: 'input',
       excludeFromStats: defaultExclude,
       excludeFromBudget: defaultExclude,
+      targetLedgerId: ownerWriteLedgerId,
     })
   }
 
@@ -460,7 +617,16 @@ export function AccountsPage() {
   }
 
   const commitBalanceAdjustment = async (createAdjustment: boolean) => {
-    if (!balanceAdjustment || balanceAdjustment.difference === null || !activeLedgerId) return
+    if (!balanceAdjustment || balanceAdjustment.difference === null) return
+    const targetLedgerId = createAdjustment
+      ? (ownerLedgers.some((ledger) => ledger.ledger_id === balanceAdjustment.targetLedgerId)
+          ? balanceAdjustment.targetLedgerId
+          : ownerWriteLedgerId)
+      : ownerWriteLedgerId
+    if (!targetLedgerId) {
+      toast.error(t('accounts.error.ownerLedgerRequired'), t('notice.error'))
+      return
+    }
     const isLiability = LIABILITY_TYPES.has(balanceAdjustment.row.account_type || '')
     const entered = Number(balanceAdjustment.target.trim())
     const target = isLiability
@@ -482,7 +648,7 @@ export function AccountsPage() {
       if (createAdjustment) {
         const transactionType = difference > 0 ? 'income' : 'expense'
         const categories = await fetchWorkspaceCategories(token, {
-          ledgerId: activeLedgerId,
+          ledgerId: targetLedgerId,
           limit: 500,
         })
         let categoryId =
@@ -492,8 +658,8 @@ export function AccountsPage() {
               category.kind === transactionType,
           )?.id || null
         if (!categoryId) {
-          const created = await retryOnConflict(activeLedgerId, (base) =>
-            createCategory(token, activeLedgerId, base, {
+          const created = await retryOnConflict(targetLedgerId, (base) =>
+            createCategory(token, targetLedgerId, base, {
               name: BALANCE_SETTLEMENT_CATEGORY_NAME,
               kind: transactionType,
               icon: BALANCE_SETTLEMENT_CATEGORY_ICON,
@@ -506,7 +672,7 @@ export function AccountsPage() {
           throw new Error('balance settlement category could not be created')
         }
         const ledgerBase = (
-          ledgers.find((ledger) => ledger.ledger_id === activeLedgerId)?.currency || 'CNY'
+          ledgers.find((ledger) => ledger.ledger_id === targetLedgerId)?.currency || 'CNY'
         ).toUpperCase()
         const accountCurrency = (row.currency || ledgerBase).toUpperCase()
         const resolvedCurrencyFields = await resolveCurrencyFields({
@@ -516,12 +682,12 @@ export function AccountsPage() {
           amount: Math.abs(difference),
         })
         const currencyFields = resolvedCurrencyFields || {}
-        await retryOnConflict(activeLedgerId, (base) =>
-          createTransaction(token, activeLedgerId, base, {
+        await retryOnConflict(targetLedgerId, (base) =>
+          createTransaction(token, targetLedgerId, base, {
             tx_type: transactionType,
             amount: Math.abs(difference),
             happened_at: new Date().toISOString(),
-            note: `平账：${current.toFixed(2)} → ${target.toFixed(2)}`,
+            note: `平账：${formatAmountInput(current, row.currency)} → ${formatAmountInput(target, row.currency)}`,
             category_name: BALANCE_SETTLEMENT_CATEGORY_NAME,
             category_kind: transactionType,
             category_id: categoryId,
@@ -535,8 +701,8 @@ export function AccountsPage() {
       } else {
         const initial = row.initial_balance ?? 0
         const newInitialBalance = target - (current - initial)
-        await retryOnConflict(activeLedgerId, (base) =>
-          updateAccount(token, activeLedgerId, row.id, base, {
+        await retryOnConflict(targetLedgerId, (base) =>
+          updateAccount(token, targetLedgerId, row.id, base, {
             initial_balance: newInitialBalance,
           }),
         )
@@ -554,14 +720,14 @@ export function AccountsPage() {
   // 跟 mobile account_edit_page._delete 对齐:有交易则警示总条数 + 红色按钮。
   const onConfirmDelete = async () => {
     if (!pendingDelete) return
-    if (!activeLedgerId) {
-      toast.error(t('shell.selectLedgerFirst'), t('notice.error'))
+    if (!ownerWriteLedgerId) {
+      toast.error(t('accounts.error.ownerLedgerRequired'), t('notice.error'))
       return
     }
     setDeleting(true)
     try {
-      await retryOnConflict(activeLedgerId, (base) =>
-        deleteAccount(token, activeLedgerId, pendingDelete.id, base),
+      await retryOnConflict(ownerWriteLedgerId, (base) =>
+        deleteAccount(token, ownerWriteLedgerId, pendingDelete.id, base),
       )
       setPendingDelete(null)
       await refresh()
@@ -576,70 +742,18 @@ export function AccountsPage() {
     }
   }
 
-  // 资产汇总(统一折算视图):按币种分组 → 每币种 summary(netWorth/assetTotal/
-  // liabilityTotal)× 汇率累加到主币种。复用 assetAggregation 铁律原语确保负债符号
-  // 契约单点。缺失汇率的币种进 missing 列表、不计入任何总额 / donut(整币种剔除),
-  // **绝不按 1 折算**。
-  //   - null:无账户(byCur 为空),不出汇总卡(空态由 AccountsPanel 引导)。
-  //   - { needsBase: true }:多币种但未设主币种 —— 渲染处出「设置主币种」引导卡。
-  //   - 否则:有效主币种 effectiveBase(已设则用之;单币种且未设则取该唯一币种,
-  //     此时折算率恒为 1、missing 必空、rateDate 置 undefined 不显脚注/≈)。
-  //   - buckets:每币种 summary + 分组,既给合并 donut(mergeGroupsToBase),也给详情 dialog 的分币种卡复用。
-  //   - mergedGroups:各币种 groups × 汇率折算后按 type 聚合成一份主币种构成,喂 donut(currency=effectiveBase)。
-  const converted = useMemo(() => {
-    const byCur = splitByCurrency(rows)
-    if (byCur.size === 0) return null
-    // 单币种一律折算到该唯一币种(折算率恒 1、零误差)—— 即使主币种已设且不同:
-    // 否则单币种外币用户的汇率永远不会被拉(下方只在 ≥2 币种时拉),整币种会被
-    // 剔成 0(#104 同族口径问题)。多币种用主币种;未设主币种则无从折算(needsBase)。
-    const effectiveBase = byCur.size === 1 ? [...byCur.keys()][0] : base
-    if (!effectiveBase) return { needsBase: true } as const
-    // 单币种(effectiveBase 即本币 且 仅 1 种)不显汇率脚注 / ≈ 前缀。
-    const singleCurrency = byCur.size === 1
-
-    const buckets: CurrencyBucket[] = []
-    let netWorth = 0
-    let assetTotal = 0
-    let liabilityTotal = 0
-    const missing = new Set<string>()
-    for (const [cur, curRows] of byCur) {
-      const summary = computeCurrencySummary(curRows)
-      // 详情 dialog 复用 CurrencyAssetCard,需要全部币种(含缺失汇率的)原样展示。
-      buckets.push({
-        currency: cur,
-        summary,
-        groups: computeTypeGroups(curRows.filter(isCountedInTotal), t),
-      })
-      const eff = effectiveRateToBase(cur, effectiveBase, rates, rateOverrides)
-      if (!eff) {
-        missing.add(cur)
-        continue
-      }
-      netWorth += summary.netWorth * eff.rate
-      assetTotal += summary.assetTotal * eff.rate
-      liabilityTotal += summary.liabilityTotal * eff.rate
-    }
-    // donut 与上面总额同口径:mergeGroupsToBase 内部对缺失汇率币种同样剔除。
-    const mergedGroups = mergeGroupsToBase(buckets, effectiveBase, rates, rateOverrides)
-    return {
-      needsBase: false as const,
-      base: effectiveBase,
-      // 单币种不带「按汇率折算」语义:不显 ≈ / 脚注(rateDate 置 undefined)。
-      singleCurrency,
-      netWorth,
-      assetTotal,
-      liabilityTotal,
-      mergedGroups,
-      buckets: buckets.sort(
-        (a, b) =>
-          b.summary.assetTotal +
-          Math.abs(b.summary.liabilityTotal) -
-          (a.summary.assetTotal + Math.abs(a.summary.liabilityTotal)),
-      ),
-      missing: [...missing].sort(),
-      rateDate: singleCurrency ? undefined : rates?.rate_date,
-    }
-  }, [base, rows, rates, rateOverrides, t])
+  // 资产汇总(统一折算视图):委托纯函数 computeConvertedAssetSummary。
+  const converted = useMemo(
+    () =>
+      computeConvertedAssetSummary({
+        rows,
+        base,
+        rates,
+        rateOverrides,
+        t,
+      }),
+    [base, rows, rates, rateOverrides, t],
+  )
 
   return (
     <>
@@ -795,7 +909,7 @@ export function AccountsPage() {
       <AccountsPanel
         form={form}
         rows={rows}
-        canManage
+        canManage={canManageAccounts}
         hideCurrencyCards
         creditStatements={creditStatements}
         externalEditTrigger={externalEditTrigger}
@@ -809,6 +923,10 @@ export function AccountsPage() {
           dispatchOpenDetailAccount(row as WorkspaceAccount, { defaultScope: 'all' })
         }
         onDelete={(row) => {
+          if (!ownerWriteLedgerId) {
+            toast.error(t('accounts.error.ownerLedgerRequired'), t('notice.error'))
+            return
+          }
           // 严格策略:有关联交易直接拒绝,不弹"是否强制删除"。先要求用户在
           // 详情页/交易页把这些交易改/删/迁走,账户回到 0 笔再来删。比 mobile
           // 现在的"warn + allow orphan"更严格 —— 避免误删导致一堆 ungrouped
@@ -844,16 +962,26 @@ export function AccountsPage() {
                   const isLiability = LIABILITY_TYPES.has(
                     balanceAdjustment.row.account_type || '',
                   )
-                  const overpaymentKey =
-                    balanceAdjustment.row.account_type === 'loan'
-                      ? 'accounts.loan.overpayment'
-                      : 'accounts.credit.overpayment'
+                  const isLoan = balanceAdjustment.row.account_type === 'loan'
+                  const overpaymentKey = isLoan
+                    ? 'accounts.loan.overpayment'
+                    : 'accounts.credit.overpayment'
                   return (
                     <>
                       <div className="text-sm text-muted-foreground">
-                        {t('accounts.balance.adjust.current', {
-                          value: balanceAdjustment.current.toFixed(2),
-                        })}
+                        {isLiability && balanceAdjustment.current <= 0
+                          ? t('accounts.balance.adjust.currentOwed', {
+                              value: formatAmountInput(
+                                Math.abs(balanceAdjustment.current),
+                                balanceAdjustment.row.currency,
+                              ),
+                            })
+                          : t('accounts.balance.adjust.current', {
+                              value: formatAmountInput(
+                                balanceAdjustment.current,
+                                balanceAdjustment.row.currency,
+                              ),
+                            })}
                       </div>
                       <div className="space-y-1">
                         <Label>
@@ -904,54 +1032,116 @@ export function AccountsPage() {
                             })
                           }
                         />
+                        {isLoan ? (
+                          <p className="text-xs text-muted-foreground">
+                            {t('accounts.balance.adjust.loanDebtHint')}
+                          </p>
+                        ) : null}
                       </div>
                     </>
                   )
                 })()
               ) : (
-                <>
-                  <div className="text-sm">
-                    {t('accounts.balance.adjust.difference', {
-                      value: balanceAdjustment.difference?.toFixed(2) || '0.00',
-                    })}
-                  </div>
-                  <p className="text-sm text-muted-foreground">
-                    {t('accounts.balance.adjust.choiceHint')}
-                  </p>
-                  <div className="space-y-2 rounded-lg border border-border/60 bg-muted/20 p-3">
-                    <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
-                      <span>{t('accounts.balance.adjust.excludeFromStats')}</span>
-                      <input
-                        type="checkbox"
-                        className="h-4 w-4 accent-primary"
-                        checked={balanceAdjustment.excludeFromStats}
-                        onChange={(event) =>
-                          setBalanceAdjustment({
-                            ...balanceAdjustment,
-                            excludeFromStats: event.target.checked,
-                          })
-                        }
-                      />
-                    </label>
-                    <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
-                      <span>{t('accounts.balance.adjust.excludeFromBudget')}</span>
-                      <input
-                        type="checkbox"
-                        className="h-4 w-4 accent-primary"
-                        checked={balanceAdjustment.excludeFromBudget}
-                        onChange={(event) =>
-                          setBalanceAdjustment({
-                            ...balanceAdjustment,
-                            excludeFromBudget: event.target.checked,
-                          })
-                        }
-                      />
-                    </label>
-                    <p className="text-xs text-muted-foreground">
-                      {t('accounts.balance.adjust.excludeHint')}
-                    </p>
-                  </div>
-                </>
+                (() => {
+                  const effectiveAdjustLedgerId = ownerLedgers.some(
+                    (ledger) => ledger.ledger_id === balanceAdjustment.targetLedgerId,
+                  )
+                    ? balanceAdjustment.targetLedgerId
+                    : ownerWriteLedgerId
+                  const selectedAdjustLedger =
+                    ownerLedgers.find((ledger) => ledger.ledger_id === effectiveAdjustLedgerId) ??
+                    ownerWriteLedger
+                  return (
+                    <>
+                      <div className="text-sm">
+                        {t('accounts.balance.adjust.difference', {
+                          value: formatAmountInput(
+                            balanceAdjustment.difference ?? 0,
+                            balanceAdjustment.row.currency,
+                          ),
+                        })}
+                      </div>
+                      <p className="text-sm text-muted-foreground">
+                        {t('accounts.balance.adjust.choiceHint')}
+                      </p>
+                      {ownerLedgers.length > 1 || selectedAdjustLedger?.is_shared ? (
+                        <div className="space-y-1.5">
+                          <Label>{t('accounts.balance.adjust.targetLedger')}</Label>
+                          {ownerLedgers.length > 1 ? (
+                            <Select
+                              value={effectiveAdjustLedgerId}
+                              onValueChange={(value) =>
+                                setBalanceAdjustment({
+                                  ...balanceAdjustment,
+                                  targetLedgerId: value,
+                                })
+                              }
+                            >
+                              <SelectTrigger>
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {ownerLedgers.map((ledger) => (
+                                  <SelectItem key={ledger.ledger_id} value={ledger.ledger_id}>
+                                    {ledger.is_shared
+                                      ? `${ledger.ledger_name} (${t('ledgers.shared')})`
+                                      : ledger.ledger_name}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          ) : (
+                            <div className="rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-sm">
+                              {selectedAdjustLedger
+                                ? selectedAdjustLedger.is_shared
+                                  ? `${selectedAdjustLedger.ledger_name} (${t('ledgers.shared')})`
+                                  : selectedAdjustLedger.ledger_name
+                                : ''}
+                            </div>
+                          )}
+                          {selectedAdjustLedger?.is_shared ? (
+                            <p className="text-xs text-amber-600 dark:text-amber-500">
+                              {t('accounts.balance.adjust.targetLedgerSharedHint')}
+                            </p>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      <div className="space-y-2 rounded-lg border border-border/60 bg-muted/20 p-3">
+                        <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+                          <span>{t('accounts.balance.adjust.excludeFromStats')}</span>
+                          <input
+                            type="checkbox"
+                            className="h-4 w-4 accent-primary"
+                            checked={balanceAdjustment.excludeFromStats}
+                            onChange={(event) =>
+                              setBalanceAdjustment({
+                                ...balanceAdjustment,
+                                excludeFromStats: event.target.checked,
+                              })
+                            }
+                          />
+                        </label>
+                        <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+                          <span>{t('accounts.balance.adjust.excludeFromBudget')}</span>
+                          <input
+                            type="checkbox"
+                            className="h-4 w-4 accent-primary"
+                            checked={balanceAdjustment.excludeFromBudget}
+                            onChange={(event) =>
+                              setBalanceAdjustment({
+                                ...balanceAdjustment,
+                                excludeFromBudget: event.target.checked,
+                              })
+                            }
+                          />
+                        </label>
+                        <p className="text-xs text-muted-foreground">
+                          {t('accounts.balance.adjust.excludeHint')}
+                        </p>
+                      </div>
+                    </>
+                  )
+                })()
               )}
             </div>
           ) : null}

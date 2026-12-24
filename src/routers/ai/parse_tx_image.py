@@ -233,12 +233,13 @@ def _load_ledger_context_with_hierarchy(
 ]:
     """取当前账本的 category / 层级结构 / account / 本位币(给 LLM hint)。"""
     fallback_currency = "CNY"
+    role = "owner"
     if ledger_id:
         from ...ledger_access import get_accessible_ledger_by_external_id
         accessible = get_accessible_ledger_by_external_id(db, user_id=user_id, ledger_external_id=ledger_id)
         if accessible is None:
             return [], {}, [], fallback_currency
-        ledger, _ = accessible
+        ledger, role = accessible
         user_id = ledger.user_id
         ledger_int_ids = [ledger.id]
         ledger_currency = (ledger.currency or fallback_currency).strip().upper()
@@ -277,7 +278,7 @@ def _load_ledger_context_with_hierarchy(
         {
             (a.name, (a.currency or "").strip().upper() or None)
             for a in acct_rows
-            if a.name and not a.hidden
+            if a.name and not a.hidden and (role == "owner" or not a.exclude_from_total)
         },
         key=lambda pair: pair[0],
     )
