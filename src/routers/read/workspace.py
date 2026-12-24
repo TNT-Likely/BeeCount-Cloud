@@ -561,12 +561,17 @@ def list_workspace_accounts(
     db: Session = Depends(get_db),
 ) -> list[WorkspaceAccountOut]:
     is_admin = _is_admin(current_user)
+    target_user_id = user_id if (is_admin and user_id) else current_user.id
 
     # --- 1. 从 snapshot 聚合账户（手机同步写入的数据，已排除软删账本 issue #31） ---
     ledgers = _visible_workspace_ledgers(
         db, current_user=current_user, is_admin=is_admin,
         ledger_id=ledger_id, user_id=user_id,
     )
+    # 未指定 ledger_id 时聚合个人 user-global 账户余额,排除加入的他人共享账本
+    # (与 App _kExcludeJoinedSharedLedgerSql 和 MCP 口径一致)。
+    if not ledger_id:
+        ledgers = [lg for lg in ledgers if lg.user_id == target_user_id]
     if not ledgers:
         return []
     ledger_internal_ids = [l.id for l in ledgers]
@@ -639,9 +644,7 @@ def list_workspace_accounts(
         bucket["count"] = int(bucket["count"]) + int(cnt)
         bucket["balance"] = float(bucket["balance"]) + float(amt)
 
-    # user-global 重构:account 是 per-user 表,直接按 user_id 拉,不再 per-ledger
-    # 重复存 + dedup。target_user 是 admin 模式下指定的 user_id,否则 caller。
-    target_user_id = user_id if (is_admin and user_id) else current_user.id
+    # user-global 重构:account 是 per-user 表,直接按 target_user_id 拉。
     target_email = db.scalar(select(User.email).where(User.id == target_user_id))
 
     # 用户级 last_change_id:该用户最近的 user-scope SyncChange.change_id(account)。
@@ -698,6 +701,7 @@ def list_workspace_accounts(
                 bank_name=acct.bank_name,
                 card_last_four=acct.card_last_four,
                 hidden=acct.hidden,
+                exclude_from_total=acct.exclude_from_total,
                 tx_count=tx_count,
                 income_total=income_total,
                 expense_total=expense_total,
@@ -1346,10 +1350,13 @@ def workspace_net_worth_history(
     db: Session = Depends(get_db),
 ) -> NetWorthHistoryOut:
     is_admin = _is_admin(current_user)
+    target_user_id = user_id if (is_admin and user_id) else current_user.id
     ledgers = _visible_workspace_ledgers(
         db, current_user=current_user, is_admin=is_admin,
         ledger_id=ledger_id, user_id=user_id,
     )
+    if not ledger_id:
+        ledgers = [lg for lg in ledgers if lg.user_id == target_user_id]
     ledger_internal_ids = [l.id for l in ledgers]
     if not ledger_internal_ids:
         return NetWorthHistoryOut(series=[], multi_currency=False)
@@ -1360,13 +1367,16 @@ def workspace_net_worth_history(
             UserAccountProjection.account_type,
             UserAccountProjection.currency,
             UserAccountProjection.initial_balance,
-        ).where(UserAccountProjection.user_id == current_user.id)
+        ).where(
+            UserAccountProjection.user_id == target_user_id,
+            # 不计入总资产(BeeCount #651)的账户整条排除,其流水也因不在 bal 中被跳过。
+            UserAccountProjection.exclude_from_total.is_(False),
+        )
     ).all()
     init_by_acc = {a.sync_id: float(a.initial_balance or 0.0) for a in accts}
-    is_credit = {a.sync_id: a.account_type == "credit_card" for a in accts}
     is_liab = {a.sync_id: (a.account_type in ("credit_card", "loan")) for a in accts}
-    acc_currency = {a.sync_id: (a.currency or "CNY").upper() for a in accts}
-    currencies = {(a.currency or "CNY").upper() for a in accts if a.sync_id in init_by_acc}
+    acc_currency = {a.sync_id: (a.currency or "CNY").strip().upper() or "CNY" for a in accts}
+    currencies = {(a.currency or "CNY").strip().upper() or "CNY" for a in accts if a.sync_id in init_by_acc}
     multi_currency = len(currencies) > 1
 
     # 主币种(base):用户设的 primary_currency;没设则单币种用唯一币种、多币种留空
@@ -1374,11 +1384,11 @@ def workspace_net_worth_history(
     base = (
         db.execute(
             select(UserProfile.primary_currency).where(
-                UserProfile.user_id == current_user.id
+                UserProfile.user_id == target_user_id
             )
         ).scalar()
         or ""
-    ).upper()
+    ).strip().upper()
     if not base and len(currencies) == 1:
         # 没设主币种且单币种:回退到该唯一币种(折算率 1)。多币种未设主币种则 base
         # 为空 → rates_to_base 为空 → series 各点折算后为 0,前端据 needsBase 出引导卡。
@@ -1408,7 +1418,7 @@ def workspace_net_worth_history(
                 UserExchangeRateProjection.quote_currency,
                 UserExchangeRateProjection.rate,
             ).where(
-                UserExchangeRateProjection.user_id == current_user.id,
+                UserExchangeRateProjection.user_id == target_user_id,
                 UserExchangeRateProjection.base_currency == base,
             )
         ).all():
@@ -1456,7 +1466,9 @@ def workspace_net_worth_history(
             if rate is None:
                 continue
             vb = v * rate
-            if is_liab.get(k, False) and not (is_credit.get(k, False) and vb > 0):
+            # 负债类账户(credit_card / loan)余额 <= 0 计入负债,溢缴/超额还本致余额 > 0
+            # 时按正资产计入,不冲抵其他负债账户欠款(与 MCP capability_tools / asset_history 同口径)。
+            if is_liab.get(k, False) and vb <= 0:
                 liab += vb
             else:
                 assets += vb

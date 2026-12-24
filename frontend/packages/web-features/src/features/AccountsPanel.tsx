@@ -31,6 +31,7 @@ import {
   type AssetGroup,
   type AssetSummary,
   computeCurrencySummary,
+  isCountedInTotal,
   LIABILITY_TYPES,
   splitByCurrency
 } from '../lib/assetAggregation'
@@ -131,97 +132,132 @@ function MobileStyleAssets({
         </div>
       ) : null}
 
-      {/* 下面是分组 + 真实卡片风格的子项列表 */}
-      <div className="space-y-4">
-        {listGroups.map((group) => {
-          const isCollapsed = collapsed.has(group.type)
+      {/* 下面是 4 大分组 + 真实卡片风格的子项列表 */}
+      <div className="space-y-5">
+        {ACCOUNT_TYPE_GROUPS.map((majorGroup) => {
+          const memberGroups = listGroups.filter((group) =>
+            (majorGroup.types as readonly string[]).includes(group.type)
+          )
+          if (memberGroups.length === 0) return null
+          const majorAccountCount = memberGroups.reduce((sum, g) => sum + g.rows.length, 0)
+          const majorHasExcluded = memberGroups.some((g) =>
+            g.rows.some((r) => !isCountedInTotal(r))
+          )
           return (
-            <div
-              key={group.type}
-              className="overflow-hidden rounded-2xl border border-border/50 bg-card/60"
-            >
-              <button
-                type="button"
-                onClick={() => toggle(group.type)}
-                className="relative flex w-full items-center justify-between gap-3 overflow-hidden px-5 py-3.5 text-left transition-colors hover:bg-muted/20"
-              >
-                <div
-                  className="pointer-events-none absolute inset-x-0 top-0 h-[3px]"
-                  style={{ background: group.color }}
-                  aria-hidden
-                />
-                <div className="relative flex items-center gap-3">
-                  <div
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
-                    style={{ background: `${group.color}18`, border: `1px solid ${group.color}40` }}
-                  >
-                    <TypeIcon type={group.type} size={24} />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[15px] font-semibold">{group.label}</span>
-                      <span className="rounded-full bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                        {group.rows.length}
-                      </span>
-                      {group.isLiability ? (
-                        <span className="rounded-md border border-destructive/40 bg-destructive/10 px-1.5 py-0.5 text-[10px] leading-none text-destructive">
-                          {t('accounts.badge.liability')}
-                        </span>
+            <div key={majorGroup.id} className="space-y-3">
+              <div className="flex items-center justify-between gap-2 px-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    {t(majorGroup.labelKey)}
+                  </span>
+                  <span className="rounded-full bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                    {majorAccountCount}
+                  </span>
+                  {majorHasExcluded ? (
+                    <span className="rounded bg-amber-500/15 px-1.5 py-[1px] text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                      {t('accounts.excludeFromTotal.groupHasExcluded')}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+              <div className="space-y-3">
+                {memberGroups.map((group) => {
+                  const isCollapsed = collapsed.has(group.type)
+                  const groupHasExcluded = group.rows.some((r) => !isCountedInTotal(r))
+                  return (
+                    <div
+                      key={group.type}
+                      className="overflow-hidden rounded-2xl border border-border/50 bg-card/60"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggle(group.type)}
+                        className="relative flex w-full items-center justify-between gap-3 overflow-hidden px-5 py-3.5 text-left transition-colors hover:bg-muted/20"
+                      >
+                        <div
+                          className="pointer-events-none absolute inset-x-0 top-0 h-[3px]"
+                          style={{ background: group.color }}
+                          aria-hidden
+                        />
+                        <div className="relative flex items-center gap-3">
+                          <div
+                            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                            style={{ background: `${group.color}18`, border: `1px solid ${group.color}40` }}
+                          >
+                            <TypeIcon type={group.type} size={24} />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[15px] font-semibold">{group.label}</span>
+                              <span className="rounded-full bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                {group.rows.length}
+                              </span>
+                              {group.isLiability ? (
+                                <span className="rounded-md border border-destructive/40 bg-destructive/10 px-1.5 py-0.5 text-[10px] leading-none text-destructive">
+                                  {t('accounts.badge.liability')}
+                                </span>
+                              ) : null}
+                              {groupHasExcluded ? (
+                                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground">
+                                  {t('accounts.excludeFromTotal.groupHasExcluded')}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-muted-foreground">
+                              {group.isLiability ? t('accounts.totalOwed') : t('accounts.totalBalance')}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="relative flex items-center gap-3">
+                          {/* 小计按币种逐条展示 —— 单币种 1 条(同原样);该组跨币种时各币种
+                              一行,绝不相加。多币种页统一带币种符号消歧。 */}
+                          <div className="flex flex-col items-end gap-0.5">
+                            {group.subtotals.map((st) => (
+                              <Amount
+                                key={st.currency}
+                                value={group.isLiability ? Math.abs(st.value) : st.value}
+                                currency={st.currency}
+                                showCurrency={multiCurrency}
+                                size={group.subtotals.length > 1 ? 'md' : 'xl'}
+                                bold
+                                tone={group.isLiability ? 'negative' : 'default'}
+                              />
+                            ))}
+                          </div>
+                          <span
+                            className={`text-xl text-muted-foreground transition-transform ${
+                              isCollapsed ? '' : 'rotate-90'
+                            }`}
+                            aria-hidden
+                          >
+                            ›
+                          </span>
+                        </div>
+                      </button>
+                      {!isCollapsed ? (
+                        <div className="grid gap-2 p-3 pt-0 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+                          {group.rows.map((row) => (
+                            <BankCardTile
+                              key={row.id}
+                              row={row}
+                              color={group.color}
+                              isLiability={group.isLiability}
+                              canManage={canManage}
+                              onEdit={() => onEdit(row)}
+                              onDelete={onDelete ? () => onDelete(row) : undefined}
+                              onAdjustBalance={
+                                onAdjustBalance ? () => onAdjustBalance(row) : undefined
+                              }
+                              onClick={onClickAccount ? () => onClickAccount(row) : undefined}
+                              creditStatement={creditStatements?.[row.id] ?? null}
+                            />
+                          ))}
+                        </div>
                       ) : null}
                     </div>
-                    <div className="mt-0.5 text-[11px] text-muted-foreground">
-                      {group.isLiability ? t('accounts.totalOwed') : t('accounts.totalBalance')}
-                    </div>
-                  </div>
-                </div>
-                <div className="relative flex items-center gap-3">
-                  {/* 小计按币种逐条展示 —— 单币种 1 条(同原样);该组跨币种时各币种
-                      一行,绝不相加。多币种页统一带币种符号消歧。 */}
-                  <div className="flex flex-col items-end gap-0.5">
-                    {group.subtotals.map((st) => (
-                      <Amount
-                        key={st.currency}
-                        value={group.isLiability ? Math.abs(st.value) : st.value}
-                        currency={st.currency}
-                        showCurrency={multiCurrency}
-                        size={group.subtotals.length > 1 ? 'md' : 'xl'}
-                        bold
-                        tone={group.isLiability ? 'negative' : 'default'}
-                      />
-                    ))}
-                  </div>
-                  <span
-                    className={`text-xl text-muted-foreground transition-transform ${
-                      isCollapsed ? '' : 'rotate-90'
-                    }`}
-                    aria-hidden
-                  >
-                    ›
-                  </span>
-                </div>
-              </button>
-              {!isCollapsed ? (
-                <div className="grid gap-2 p-3 pt-0 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
-                  {group.rows.map((row) => (
-                    <BankCardTile
-                      key={row.id}
-                      row={row}
-                      color={group.color}
-                      isLiability={group.isLiability}
-                      canManage={canManage}
-                      onEdit={() => onEdit(row)}
-                      onDelete={onDelete ? () => onDelete(row) : undefined}
-                      onAdjustBalance={
-                        onAdjustBalance && !VALUATION_TYPES_SET.has(row.account_type || '')
-                          ? () => onAdjustBalance(row)
-                          : undefined
-                      }
-                      onClick={onClickAccount ? () => onClickAccount(row) : undefined}
-                      creditStatement={creditStatements?.[row.id] ?? null}
-                    />
-                  ))}
-                </div>
-              ) : null}
+                  )
+                })}
+              </div>
             </div>
           )
         })}
@@ -325,6 +361,11 @@ function HiddenAccountsSection({
                 <span className="shrink-0 rounded bg-muted px-1 py-[1px] text-[9px] font-medium uppercase tracking-wide text-muted-foreground">
                   {t('accounts.hidden.badge')}
                 </span>
+                {!isCountedInTotal(row) ? (
+                  <span className="shrink-0 rounded bg-muted px-1 py-[1px] text-[9px] font-medium text-muted-foreground">
+                    {t('accounts.excludeFromTotal.badge')}
+                  </span>
+                ) : null}
               </button>
               <div className="flex shrink-0 items-center gap-2">
                 <Amount
@@ -333,7 +374,7 @@ function HiddenAccountsSection({
                   size="sm"
                   className="text-muted-foreground"
                 />
-                {onAdjustBalance && !VALUATION_TYPES_SET.has(row.account_type || '') ? (
+                {onAdjustBalance ? (
                   <button
                     type="button"
                     disabled={!canManage}
@@ -466,7 +507,12 @@ export function AssetsCompositionMini({
   const t = useT()
   const data = groups.map((g) => ({
     type: g.type,
-    label: g.type === 'credit_card' ? t('accounts.credit.overpayment') : g.label,
+    label:
+      g.type === 'credit_card'
+        ? t('accounts.credit.overpayment')
+        : g.type === 'loan'
+          ? t('accounts.loan.overpayment')
+          : g.label,
     color: g.color,
     value: g.positiveAssetTotal ?? (!g.isLiability ? Math.max(g.subtotals.reduce((s, x) => s + x.value, 0), 0) : 0)
   })).filter((g) => g.value > 0)
@@ -559,22 +605,14 @@ export function AssetsCompositionMini({
 /**
  * 单个账户的"银行卡"风格卡片：渐变底 + 装饰花纹。布局对齐 mobile
  * `_AccountCard`：
- *  - 顶部：类型图标 + 账户名 + 币种 pill + 操作入口。
- *  - 正文：按账户类型分支
- *      - 估值账户（real_estate/vehicle/investment/…/loan）：单行大号"当前估值 / 当前欠款"。
- *      - 其它可交易账户：余额 / 收入 / 支出 三列。
- *    没有 stats（老接口 / 空账户）时回退到只展示初始余额。
+ *  - 顶部：类型图标 + 账户名（含交易笔数）+ 不计入 pill + 币种 pill + 操作入口。
+ *  - 正文：全账户统一流水模型
+ *      - 信用卡：账期应还 / 额度 / 欠款或溢缴。
+ *      - 贷款：单行大号「当前欠款 / 贷款溢缴款」。
+ *      - 其余 12 类资产账户：余额 / 收入 / 支出 三列（无 stats 时回退单余额）。
  */
-const VALUATION_TYPES_SET = new Set([
-  'real_estate',
-  'vehicle',
-  'investment',
-  'insurance',
-  'social_fund',
-  'loan'
-])
-
 type AccountStats = {
+  tx_count?: number | null
   balance?: number | null
   income_total?: number | null
   expense_total?: number | null
@@ -604,15 +642,16 @@ function BankCardTile({
   const t = useT()
   const currency = row.currency || 'CNY'
   const accountType = row.account_type || 'other'
-  const isValuation = VALUATION_TYPES_SET.has(accountType)
+  const isLoan = accountType === 'loan'
   const hasStats =
     row.balance !== null &&
     row.balance !== undefined &&
     typeof row.balance === 'number'
   // 展示余额：优先用 stats.balance（考虑所有交易后的结果），否则 initial_balance。
   const displayBalance = hasStats ? (row.balance as number) : row.initial_balance ?? 0
-  // 估值账户：负债显示绝对值欠款，资产显示当前估值。
-  const valuationValue = isLiability ? Math.abs(displayBalance) : displayBalance
+  // 贷款账户：欠款显示正数绝对值；超额还本/溢缴（> 0）显示溢缴款正值。
+  const loanOverpayment = isLoan && displayBalance > 0
+  const loanDisplayValue = loanOverpayment ? displayBalance : Math.abs(displayBalance)
   // 信用卡：按负债展示。已用 = max(0, -balance),可用 = 额度 - 已用(对齐 mobile）。
   const isCreditCard = accountType === 'credit_card'
   const ccLimit = typeof row.credit_limit === 'number' ? row.credit_limit : null
@@ -696,7 +735,7 @@ function BankCardTile({
       />
 
       <div className="relative flex h-full flex-col p-2.5">
-        {/* 顶部：类型图标 + 账户名 + 币种 pill */}
+        {/* 顶部：类型图标 + 账户名 + 不计入 pill + 币种 pill */}
         <div className="flex items-center gap-1.5">
           <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white/95 shadow-sm ring-1 ring-white/50">
             <TypeIcon type={accountType} size={16} />
@@ -705,20 +744,32 @@ function BankCardTile({
             <div className="truncate text-[12px] font-semibold leading-tight drop-shadow-sm">
               {row.name}
             </div>
+            {typeof row.tx_count === 'number' ? (
+              <div className="text-[9px] leading-tight text-white/75 tabular-nums">
+                {row.tx_count} {t('home.topAccounts.countUnit')}
+              </div>
+            ) : null}
           </div>
+          {!isCountedInTotal(row) ? (
+            <span className="shrink-0 rounded bg-white/25 px-1 py-[1px] text-[9px] font-semibold">
+              {t('accounts.excludeFromTotal.badge')}
+            </span>
+          ) : null}
           <span className="shrink-0 rounded bg-white/25 px-1 py-[1px] text-[9px] font-semibold tracking-wider">
             {currency}
           </span>
         </div>
 
         {/* 正文：按类型切换布局 */}
-        {isValuation ? (
+        {isLoan ? (
           <div className="mt-auto">
             <div className="text-[9px] uppercase tracking-[0.15em] text-white/75">
-              {isLiability ? t('accounts.bankcard.currentOwed') : t('accounts.bankcard.currentValue')}
+              {loanOverpayment
+                ? t('accounts.loan.overpayment')
+                : t('accounts.bankcard.currentOwed')}
             </div>
             <Amount
-              value={valuationValue}
+              value={loanDisplayValue}
               currency={currency}
               showCurrency
               bold
@@ -976,46 +1027,66 @@ function StatCell({
   )
 }
 
-// 与 mobile 端 accounts_page.dart / account_edit_page.dart 对齐的账户类型分组。
+// 与 mobile 端 account_type_utils.dart 对齐的 4 大账户分组 × 14 种账户类型。
 // label 由 accountTypeLabel() 走 i18n 查 accountType.<value>,这里只保留 value
 // 顺序——顺序决定了分组/下拉里的展示顺序。
-const TRADABLE_TYPES: { value: string }[] = [
-  { value: 'cash' },
-  { value: 'bank_card' },
-  { value: 'credit_card' },
-  { value: 'alipay' },
-  { value: 'wechat' },
-  { value: 'other' }
-]
-const VALUATION_TYPES: { value: string }[] = [
-  { value: 'real_estate' },
-  { value: 'vehicle' },
-  { value: 'investment' },
-  { value: 'insurance' },
-  { value: 'social_fund' },
-  { value: 'loan' }
-]
+export const ACCOUNT_TYPE_GROUPS = [
+  {
+    id: 'daily',
+    labelKey: 'accounts.group.daily',
+    types: ['cash', 'bank_card', 'alipay', 'wechat', 'other'],
+  },
+  {
+    id: 'liability',
+    labelKey: 'accounts.group.liability',
+    types: ['credit_card', 'loan'],
+  },
+  {
+    id: 'investment',
+    labelKey: 'accounts.group.investment',
+    types: ['investment', 'deposit', 'social_fund', 'insurance'],
+  },
+  {
+    id: 'fixed_receivable',
+    labelKey: 'accounts.group.fixedReceivable',
+    types: ['real_estate', 'vehicle', 'receivable'],
+  },
+] as const
+
+/** 非日常账户集合：余额校准/更新市值默认勾选不计入收支与不计入预算。 */
+export const DEFAULT_EXCLUDE_ADJUSTMENT_TYPES = new Set([
+  'investment',
+  'deposit',
+  'social_fund',
+  'insurance',
+  'real_estate',
+  'vehicle',
+  'receivable',
+  'loan',
+])
 
 // 账户类型 → 品牌 SVG 图标路径。SVG 已从 BeeCount (mobile) `assets/icons/*.svg`
 // 拷到 `web/public/icons/account/`，公共资源目录直接通过 URL 访问即可（不用
 // 打包到 bundle）。`other` 回退到 `other_account.svg`，其它直接同名。
-const TYPE_ICON_URL: Record<string, string> = {
+export const ACCOUNT_TYPE_ICON_URL: Record<string, string> = {
   cash: '/icons/account/cash.svg',
   bank_card: '/icons/account/bank_card.svg',
-  credit_card: '/icons/account/credit_card.svg',
   alipay: '/icons/account/alipay.svg',
   wechat: '/icons/account/wechat.svg',
   other: '/icons/account/other_account.svg',
+  credit_card: '/icons/account/credit_card.svg',
+  loan: '/icons/account/loan.svg',
+  investment: '/icons/account/investment.svg',
+  deposit: '/icons/account/deposit.svg',
+  social_fund: '/icons/account/social_fund.svg',
+  insurance: '/icons/account/insurance.svg',
   real_estate: '/icons/account/real_estate.svg',
   vehicle: '/icons/account/vehicle.svg',
-  investment: '/icons/account/investment.svg',
-  insurance: '/icons/account/insurance.svg',
-  social_fund: '/icons/account/social_fund.svg',
-  loan: '/icons/account/loan.svg'
+  receivable: '/icons/account/receivable.svg',
 }
 
 function TypeIcon({ type, size = 28 }: { type: string; size?: number }) {
-  const src = TYPE_ICON_URL[type] || TYPE_ICON_URL.other
+  const src = ACCOUNT_TYPE_ICON_URL[type] || ACCOUNT_TYPE_ICON_URL.other
   return (
     <img
       src={src}
@@ -1030,19 +1101,21 @@ function TypeIcon({ type, size = 28 }: { type: string; size?: number }) {
 
 // 每种账户类型对应的品牌色，用于卡片边框/渐变。与 AssetCompositionDonut
 // 的配色保持一致，这样 overview 的饼图和这里的分组颜色呼应。
-const TYPE_COLORS: Record<string, string> = {
+export const ACCOUNT_TYPE_COLORS: Record<string, string> = {
   cash: '#10b981',
   bank_card: '#3b82f6',
-  credit_card: '#ef4444',
   alipay: '#06b6d4',
   wechat: '#22c55e',
   other: '#64748b',
+  credit_card: '#ef4444',
+  loan: '#dc2626',
+  investment: '#ec4899',
+  deposit: '#0EA5E9',
+  social_fund: '#84cc16',
+  insurance: '#14b8a6',
   real_estate: '#8b5cf6',
   vehicle: '#f59e0b',
-  investment: '#ec4899',
-  insurance: '#14b8a6',
-  social_fund: '#84cc16',
-  loan: '#dc2626'
+  receivable: '#009688',
 }
 
 /** 账户类型 label i18n 查找:先看 accountType.<value> key,回退到原始 value。
@@ -1068,11 +1141,8 @@ export type CurrencyBucket = {
   groups: AssetGroup[]
 }
 
-// 类型展示顺序:可交易在前、估值在后,跟编辑弹窗里的分组顺序一致。
-const ACCOUNT_ORDER: string[] = [
-  ...TRADABLE_TYPES.map((x) => x.value),
-  ...VALUATION_TYPES.map((x) => x.value)
-]
+// 类型展示顺序:按 4 大分组顺序展开(日常资金 → 信用与负债 → 投资与储蓄 → 固定与应收)。
+export const ACCOUNT_ORDER: string[] = ACCOUNT_TYPE_GROUPS.flatMap((g) => [...g.types])
 
 /** 按账户类型分组。每组小计再按币种拆:同一类型若混多币种(只会出现在底部跨币种
  *  列表),各币种独立累计、不相加。单币种入参时每组只有 1 条 subtotal。 */
@@ -1085,22 +1155,34 @@ export function computeTypeGroups(rows: ReadAccount[], t: (k: string) => string)
   }
   return ACCOUNT_ORDER.filter((type) => (buckets[type] || []).length > 0).map((type) => {
     const groupRows = (buckets[type] || []).slice().sort((a, b) => a.name.localeCompare(b.name))
+    const countedRows = groupRows.filter(isCountedInTotal)
     const isLiability = LIABILITY_TYPES.has(type)
-    // 信用卡“共欠”只汇总欠款；另一张卡的溢缴属于资产，不抵销这里的欠款。
+    // 负债类(信用卡 / 贷款)“共欠”只汇总欠款(<=0);另一账户的溢缴(>0)属于正资产,不抵销这里的欠款。
+    // 不计入总资产(exclude_from_total)的账户保留在 rows 列表中,但不计入组小计与资产构成。
     const byCur = new Map<string, number>()
     for (const r of groupRows) {
       const cur = (r.currency || 'CNY').toUpperCase()
+      if (!byCur.has(cur)) byCur.set(cur, 0)
+      if (!isCountedInTotal(r)) continue
       const balance = accountBalance(r)
-      byCur.set(cur, (byCur.get(cur) ?? 0) + (type === 'credit_card' ? Math.min(balance, 0) : balance))
+      byCur.set(cur, (byCur.get(cur) ?? 0) + (isLiability ? Math.min(balance, 0) : balance))
     }
     return {
       type,
       label: accountTypeLabel(t, type),
-      color: TYPE_COLORS[type] || '#94a3b8',
+      color: ACCOUNT_TYPE_COLORS[type] || '#94a3b8',
       isLiability,
       rows: groupRows,
-      positiveAssetTotal: byCur.size > 1 ? undefined : type === 'loan' ? 0 : groupRows.reduce((sum, r) => sum + Math.max(accountBalance(r), 0), 0),
-      negativeAssetTotal: byCur.size > 1 ? undefined : isLiability ? 0 : groupRows.reduce((sum, r) => sum + Math.min(accountBalance(r), 0), 0),
+      positiveAssetTotal:
+        byCur.size > 1
+          ? undefined
+          : countedRows.reduce((sum, r) => sum + Math.max(accountBalance(r), 0), 0),
+      negativeAssetTotal:
+        byCur.size > 1
+          ? undefined
+          : isLiability
+            ? 0
+            : countedRows.reduce((sum, r) => sum + Math.min(accountBalance(r), 0), 0),
       subtotals: [...byCur.entries()].map(([currency, value]) => ({ currency, value }))
     }
   })
@@ -1252,7 +1334,7 @@ export function AccountsPanel({
       .map(([currency, curRows]) => ({
         currency,
         summary: computeCurrencySummary(curRows),
-        groups: computeTypeGroups(curRows, t)
+        groups: computeTypeGroups(curRows.filter(isCountedInTotal), t)
       }))
       // 体量大的币种排前面(资产 + |负债|)
       .sort(
@@ -1338,18 +1420,21 @@ export function AccountsPanel({
             <div className="grid gap-3 md:grid-cols-2">
               <div className="space-y-1">
                 <Label>{t('accounts.table.type')}</Label>
-                {/* 编辑模式下:可交易类型不能改成估值类型(对齐 mobile
-                    account_edit_page disabled 逻辑)。新建时无限制。 */}
+                {/* 编辑模式下:12 种资产类型之间可自由切换;禁止资产 ↔ 负债跨方向互改,
+                    防止正负余额语义翻转。新建时无限制。 */}
                 <Select
                   value={form.account_type || 'cash'}
                   onValueChange={(value) => {
                     if (form.editingId) {
-                      const wasTradable = TRADABLE_TYPES.some((x) => x.value === form.account_type)
-                      const isValuation = VALUATION_TYPES.some((x) => x.value === value)
-                      if (wasTradable && isValuation) return
+                      const wasLiability = LIABILITY_TYPES.has(form.account_type || '')
+                      const willBeLiability = LIABILITY_TYPES.has(value)
+                      if (wasLiability !== willBeLiability) return
+                    }
+                    const next: AccountForm = { ...form, account_type: value }
+                    if (!form.editingId && value === 'loan' && form.account_type !== 'loan') {
+                      next.credit_balance_state = 'debt'
                     }
                     // 离开 credit_card → 清空信用卡专属字段
-                    const next: AccountForm = { ...form, account_type: value }
                     if (form.account_type === 'credit_card' && value !== 'credit_card') {
                       next.credit_limit = ''
                       next.billing_day = ''
@@ -1370,22 +1455,30 @@ export function AccountsPanel({
                     <SelectValue placeholder={t('accounts.placeholder.type')} />
                   </SelectTrigger>
                   <SelectContent className="max-h-80">
-                    <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-                      {t('accounts.group.tradable')}
-                    </div>
-                    {TRADABLE_TYPES.map((ty) => (
-                      <SelectItem key={ty.value} value={ty.value}>
-                        {accountTypeLabel(t, ty.value)}
-                      </SelectItem>
-                    ))}
-                    <div className="mt-1 border-t border-border/50 px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-                      {t('accounts.group.valuation')}
-                    </div>
-                    {VALUATION_TYPES.map((ty) => (
-                      <SelectItem key={ty.value} value={ty.value}>
-                        {accountTypeLabel(t, ty.value)}
-                      </SelectItem>
-                    ))}
+                    {ACCOUNT_TYPE_GROUPS.map((group, idx) => {
+                      const editingIsLiability = LIABILITY_TYPES.has(form.account_type || '')
+                      return (
+                        <div key={group.id}>
+                          <div
+                            className={`${
+                              idx > 0 ? 'mt-1 border-t border-border/50 ' : ''
+                            }px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground`}
+                          >
+                            {t(group.labelKey)}
+                          </div>
+                          {group.types.map((ty) => {
+                            const crossDirection =
+                              Boolean(form.editingId) &&
+                              LIABILITY_TYPES.has(ty) !== editingIsLiability
+                            return (
+                              <SelectItem key={ty} value={ty} disabled={crossDirection}>
+                                {accountTypeLabel(t, ty)}
+                              </SelectItem>
+                            )
+                          })}
+                        </div>
+                      )
+                    })}
                   </SelectContent>
                 </Select>
               </div>
@@ -1400,32 +1493,58 @@ export function AccountsPanel({
                 />
               </div>
             </div>
-            <div className="space-y-1">
-              <Label>{form.account_type === 'credit_card'
-                ? t(form.credit_balance_state === 'overpayment' ? 'accounts.credit.overpayment' : 'accounts.bankcard.currentOwed')
-                : t(form.editingId ? 'detail.stats.currentBalance' : 'accounts.table.init')}</Label>
-              {form.account_type === 'credit_card' && !form.editingId ? (
-                <Select value={form.credit_balance_state}
-                  onValueChange={(value) => onFormChange({ ...form, credit_balance_state: value as 'debt' | 'overpayment' })}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="debt">{t('accounts.bankcard.currentOwed')}</SelectItem>
-                    <SelectItem value="overpayment">{t('accounts.credit.overpayment')}</SelectItem>
-                  </SelectContent>
-                </Select>
-              ) : null}
-              <Input
-                aria-label={form.account_type === 'credit_card'
-                  ? t(form.credit_balance_state === 'overpayment' ? 'accounts.credit.overpayment' : 'accounts.bankcard.currentOwed')
-                  : t(form.editingId ? 'detail.stats.currentBalance' : 'accounts.table.init')}
-                placeholder={form.account_type === 'credit_card'
-                  ? t(form.credit_balance_state === 'overpayment' ? 'accounts.credit.overpayment' : 'accounts.bankcard.currentOwed')
-                  : t('accounts.placeholder.initialBalance')}
-                value={form.initial_balance}
-                readOnly={Boolean(form.editingId) && !VALUATION_TYPES_SET.has(form.account_type)}
-                onChange={(e) => onFormChange({ ...form, initial_balance: e.target.value })}
-              />
-            </div>
+            {(() => {
+              const isLiability = LIABILITY_TYPES.has(form.account_type || '')
+              const overpaymentKey =
+                form.account_type === 'loan'
+                  ? 'accounts.loan.overpayment'
+                  : 'accounts.credit.overpayment'
+              const balanceLabel = isLiability
+                ? t(
+                    form.credit_balance_state === 'overpayment'
+                      ? overpaymentKey
+                      : 'accounts.bankcard.currentOwed'
+                  )
+                : t(form.editingId ? 'detail.stats.currentBalance' : 'accounts.table.init')
+              const balancePlaceholder = isLiability
+                ? t(
+                    form.credit_balance_state === 'overpayment'
+                      ? overpaymentKey
+                      : 'accounts.bankcard.currentOwed'
+                  )
+                : t('accounts.placeholder.initialBalance')
+              return (
+                <div className="space-y-1">
+                  <Label>{balanceLabel}</Label>
+                  {isLiability && !form.editingId ? (
+                    <Select
+                      value={form.credit_balance_state}
+                      onValueChange={(value) =>
+                        onFormChange({
+                          ...form,
+                          credit_balance_state: value as 'debt' | 'overpayment'
+                        })
+                      }
+                    >
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="debt">{t('accounts.bankcard.currentOwed')}</SelectItem>
+                        <SelectItem value="overpayment">{t(overpaymentKey)}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  ) : null}
+                  <Input
+                    aria-label={balanceLabel}
+                    placeholder={balancePlaceholder}
+                    value={form.initial_balance}
+                    readOnly={Boolean(form.editingId)}
+                    onChange={(e) => onFormChange({ ...form, initial_balance: e.target.value })}
+                  />
+                </div>
+              )
+            })()}
 
             {form.editingId ? <p className="text-xs text-muted-foreground">{t('accounts.credit.editBalanceHint')}</p> : null}
             {form.account_type === 'credit_card' ? <p className="text-xs text-muted-foreground">{t('accounts.credit.estimateHint')}</p> : null}
@@ -1563,6 +1682,34 @@ export function AccountsPanel({
                 value={form.note}
                 onChange={(e) => onFormChange({ ...form, note: e.target.value })}
               />
+            </div>
+
+            {/* 不计入总资产(BeeCount #651):新建/编辑均可设置。 */}
+            <div className="flex items-center justify-between rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+              <div className="min-w-0 pr-3">
+                <p className="text-sm font-medium">{t('accounts.excludeFromTotal.toggleLabel')}</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {t('accounts.excludeFromTotal.toggleHint')}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={form.exclude_from_total}
+                aria-label={t('accounts.excludeFromTotal.toggleLabel') as string}
+                onClick={() =>
+                  onFormChange({ ...form, exclude_from_total: !form.exclude_from_total })
+                }
+                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                  form.exclude_from_total ? 'bg-primary' : 'bg-muted-foreground/30'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                    form.exclude_from_total ? 'translate-x-[18px]' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
             </div>
 
             {/* 账户隐藏(issue #240):只在编辑已有账户时提供切换 —— 新建账户

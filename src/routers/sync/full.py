@@ -36,7 +36,7 @@ def full_snapshot(
     )
     if row is None:
         return SyncFullResponse(ledger_id=ledger_id, snapshot=None, latest_cursor=latest_cursor)
-    ledger, _ = row
+    ledger, role = row
 
     # Tombstone 检查:若最后一次 ledger_snapshot 是 delete(account 被软删),返回 None
     last_tombstone = db.scalar(
@@ -68,8 +68,20 @@ def full_snapshot(
         cached = snapshot_builder.build(db, ledger)
         snapshot_cache.put(ledger.id, cache_change_id, cached)
 
+    snapshot_out = cached
+    if role != "owner":
+        # 非 Owner 成员不得窥探 Owner 账户真实期初余额;浅拷贝外层与 accounts
+        # 列表项,严禁原地修改 snapshot_cache 中的缓存对象。
+        snapshot_out = {
+            **cached,
+            "accounts": [
+                {**acc, "initialBalance": 0.0} if isinstance(acc, dict) else acc
+                for acc in (cached.get("accounts") or [])
+            ],
+        }
+
     payload_json = {
-        "content": json.dumps(cached, ensure_ascii=False),
+        "content": json.dumps(snapshot_out, ensure_ascii=False),
         "metadata": {"source": "lazy_rebuild"},
     }
     return SyncFullResponse(

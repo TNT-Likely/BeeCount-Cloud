@@ -109,6 +109,7 @@ _ACCOUNT_OPTIONAL_FIELD_MAP: tuple[tuple[str, str, str], ...] = (
     # 不带 key → 保留原值(不冲掉已有隐藏标记,契约对齐 mobile push 的 merge
     # 缺键保留语义)。
     ("hidden", "hidden", "bool"),
+    ("exclude_from_total", "excludeFromTotal", "bool"),
 )
 
 
@@ -496,6 +497,9 @@ def _normalize_name(raw: object) -> str:
     return value
 
 
+_LIABILITY_ACCOUNT_TYPES = frozenset({"credit_card", "loan"})
+
+
 def create_account(snapshot: dict, payload: dict) -> tuple[dict, str]:
     target = ensure_snapshot_v2(snapshot)
     accounts = _ensure_list(target, "accounts")
@@ -506,8 +510,8 @@ def create_account(snapshot: dict, payload: dict) -> tuple[dict, str]:
     account = {
         "syncId": sync_id,
         "name": name,
-        "type": str(payload.get("account_type") or "") or None,
-        "currency": str(payload.get("currency") or "") or None,
+        "type": str(payload.get("account_type") or "").strip() or None,
+        "currency": str(payload.get("currency") or "").strip().upper() or None,
         "initialBalance": _to_float(payload.get("initial_balance")),
     }
     # 扩展字段:跟 mobile lib/data/db.dart Account 表 schema 对齐(driftCamel:
@@ -537,10 +541,18 @@ def update_account(snapshot: dict, account_id: str, payload: dict) -> dict:
         account["name"] = new_name
     if "account_type" in payload:
         value = payload.get("account_type")
-        account["type"] = str(value) if value else None
+        new_type = str(value).strip() if value else None
+        old_type = str(account.get("type") or "").strip() or None
+        if old_type and (old_type in _LIABILITY_ACCOUNT_TYPES) != (
+            new_type in _LIABILITY_ACCOUNT_TYPES
+        ):
+            raise ValueError(
+                "write validation failed: cannot switch between asset and liability account types"
+            )
+        account["type"] = new_type
     if "currency" in payload:
         value = payload.get("currency")
-        account["currency"] = str(value) if value else None
+        account["currency"] = str(value or "").strip().upper() or None
     if "initial_balance" in payload:
         account["initialBalance"] = _to_float(payload.get("initial_balance"))
     _apply_account_optional_fields(account, payload)

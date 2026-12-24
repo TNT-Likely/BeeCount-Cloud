@@ -11,7 +11,7 @@ import type { ExchangeRateOverride, ExchangeRatesResponse, ReadAccount } from '@
 
 export type AssetSummary = {
   assetTotal: number
-  /** Signed debt; credit-card positive balances are counted in assets. */
+  /** Signed debt; positive balances on liability accounts (credit_card / loan) are counted in assets. */
   liabilityTotal: number
   netWorth: number
 }
@@ -43,6 +43,11 @@ export function accountBalance(row: ReadAccount): number {
     : row.initial_balance ?? 0
 }
 
+/** 账户是否计入净资产/资产/负债/资产构成(BeeCount #651:exclude_from_total 的账户不计入)。 */
+export function isCountedInTotal(row: ReadAccount): boolean {
+  return !row.exclude_from_total
+}
+
 /**
  * 按币种切分账户 —— 所有跨币种聚合的第一步。币种缺省按 CNY,统一大写归一
  * (`usd` / `USD` 视作同一种)。返回的 Map 保持插入顺序。
@@ -72,8 +77,11 @@ export function computeCurrencySummary(rows: ReadAccount[]): AssetSummary {
   let assetTotal = 0
   let liabilityTotal = 0
   for (const row of rows) {
+    if (!isCountedInTotal(row)) continue
     const raw = accountBalance(row)
-    if (LIABILITY_TYPES.has(row.account_type || '') && !(row.account_type === 'credit_card' && raw > 0)) liabilityTotal += raw
+    // 负债账户(credit_card / loan)统一口径:<= 0 计负债,> 0(溢缴/超额还本)计正资产,
+    // 绝不冲抵其他负债欠款(与 App / Cloud MCP 对齐)。
+    if (LIABILITY_TYPES.has(row.account_type || '') && raw <= 0) liabilityTotal += raw
     else assetTotal += raw
   }
   return { assetTotal, liabilityTotal, netWorth: assetTotal + liabilityTotal }
@@ -93,11 +101,16 @@ export function convertPositiveAssetTotalsToBase(
   rows: ReadAccount[], base: string, auto: ExchangeRatesResponse | null,
   overrides: ExchangeRateOverride[],
 ) {
-  const positive = rows.filter((r) => accountBalance(r) > 0 &&
-    (!LIABILITY_TYPES.has(r.account_type || '') || r.account_type === 'credit_card'))
-    .map((r) => r.account_type === 'credit_card'
-      ? { ...r, account_type: 'credit_card_overpayment' } : r)
-  const negative = rows.filter((r) => accountBalance(r) < 0 &&
+  const counted = rows.filter(isCountedInTotal)
+  // 负债账户(credit_card / loan)余额 > 0 视为正资产溢缴头寸,映射独立 key 避免与负债类冲突。
+  const positive = counted
+    .filter((r) => accountBalance(r) > 0)
+    .map((r) => {
+      if (r.account_type === 'credit_card') return { ...r, account_type: 'credit_card_overpayment' }
+      if (r.account_type === 'loan') return { ...r, account_type: 'loan_overpayment' }
+      return r
+    })
+  const negative = counted.filter((r) => accountBalance(r) < 0 &&
     !LIABILITY_TYPES.has(r.account_type || ''))
   const result = convertTypeTotalsToBase(positive, base, auto, overrides)
   const negativeResult = convertTypeTotalsToBase(negative, base, auto, overrides)
@@ -195,7 +208,7 @@ export function convertTypeTotalsToBase(
 ): { totals: Map<string, number>; missing: string[] } {
   const totals = new Map<string, number>()
   const missing = new Set<string>()
-  for (const [cur, curRows] of splitByCurrency(rows)) {
+  for (const [cur, curRows] of splitByCurrency(rows.filter(isCountedInTotal))) {
     const eff = effectiveRateToBase(cur, base, auto, overrides)
     if (!eff) {
       missing.add(cur)

@@ -345,6 +345,7 @@ def upsert_account(
         # 从旧行补齐,这里直接取 merged payload 的值;全新 insert 首次缺失时给
         # False(未隐藏)。
         "hidden": _as_bool(payload.get("hidden"), default=False),
+        "exclude_from_total": _as_bool(payload.get("excludeFromTotal"), default=False),
         "source_change_id": source_change_id,
     }
     _upsert(db, UserAccountProjection, ("user_id", "sync_id"), values)
@@ -729,13 +730,36 @@ def rebuild_from_snapshot(
                 source_change_id=source_change_id,
                 payload=item,
             )
+    existing_exclude_by_sync_id: dict[str, bool] = {
+        sync_id: bool(exclude_flag)
+        for sync_id, exclude_flag in db.execute(
+            select(
+                UserAccountProjection.sync_id,
+                UserAccountProjection.exclude_from_total,
+            ).where(UserAccountProjection.user_id == user_id)
+        ).all()
+    }
     for item in snapshot.get("accounts") or []:
         if isinstance(item, dict):
+            account_payload = item
+            if "excludeFromTotal" not in item:
+                if "exclude_from_total" in item:
+                    account_payload = {
+                        **item,
+                        "excludeFromTotal": item["exclude_from_total"],
+                    }
+                else:
+                    sync_id = _as_str(item.get("syncId"))
+                    if sync_id is not None and sync_id in existing_exclude_by_sync_id:
+                        account_payload = {
+                            **item,
+                            "excludeFromTotal": existing_exclude_by_sync_id[sync_id],
+                        }
             upsert_account(
                 db,
                 user_id=user_id,
                 source_change_id=source_change_id,
-                payload=item,
+                payload=account_payload,
             )
     for item in snapshot.get("categories") or []:
         if isinstance(item, dict):

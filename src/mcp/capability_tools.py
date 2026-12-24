@@ -41,6 +41,7 @@ class AccountFields(Fields):
     bank_name: str | None = None
     card_last_four: str | None = Field(default=None, max_length=8)
     hidden: bool | None = None
+    exclude_from_total: bool | None = None
 
 
 class CategoryFields(Fields):
@@ -348,6 +349,19 @@ def list_changes(
         page_size = max(1, min(limit, 500))
         rows = db.scalars(query.order_by(SyncChange.change_id).limit(page_size + 1)).all()
         more, rows = len(rows) > page_size, rows[:page_size]
+        is_owner = ledger.user_id == user.id
+
+        def _mask_change_payload(r: SyncChange) -> Any:
+            payload = r.payload_json
+            if not is_owner and r.entity_type == "account" and isinstance(payload, dict):
+                masked = dict(payload)
+                if r.action != "delete" or "initialBalance" in masked:
+                    masked["initialBalance"] = 0.0
+                if "initial_balance" in masked:
+                    masked["initial_balance"] = 0.0
+                return masked
+            return payload
+
         return dict(
             items=[
                 dict(
@@ -355,7 +369,7 @@ def list_changes(
                     entity_type=r.entity_type,
                     sync_id=r.entity_sync_id,
                     action=r.action,
-                    payload=r.payload_json,
+                    payload=_mask_change_payload(r),
                     updated_at=r.updated_at.replace(tzinfo=timezone.utc).isoformat(),
                 )
                 for r in rows
@@ -378,23 +392,27 @@ def get_account_balances(
     from .query_context import date_boundary
 
     with rt.SessionLocal() as db:
-        ledgers = (
-            [require_ledger(db, user, ledger_id)] if ledger_id else rt.live_ledgers(db, user.id)
-        )
-        if ledger_id is None and scope == "personal":
-            ledgers = [ledger for ledger in ledgers if ledger.user_id == user.id]
-        owner_ids = {ledger.user_id for ledger in ledgers}
+        if ledger_id:
+            ledgers = [require_ledger(db, user, ledger_id, owner=True)]
+        else:
+            # 账户余额与净资产属于个人隐私:无论 scope="personal" 还是 "visible",
+            # 都严格限定为当前用户自有的账本与账户,绝不暴露共享账本 Owner 家底。
+            ledgers = [ledger for ledger in rt.live_ledgers(db, user.id) if ledger.user_id == user.id]
+        owner_ids = {user.id}
         accounts = db.scalars(
             select(UserAccountProjection).where(UserAccountProjection.user_id.in_(owner_ids))
         ).all()
-        query = select(ReadTxProjection).where(
-            ReadTxProjection.ledger_id.in_([ledger.id for ledger in ledgers])
-        )
-        if at:
-            query = query.where(
-                ReadTxProjection.happened_at < date_boundary(at, end=True, time_zone=time_zone)
+        if ledgers:
+            query = select(ReadTxProjection).where(
+                ReadTxProjection.ledger_id.in_([ledger.id for ledger in ledgers])
             )
-        rows = db.scalars(query).all()
+            if at:
+                query = query.where(
+                    ReadTxProjection.happened_at < date_boundary(at, end=True, time_zone=time_zone)
+                )
+            rows = db.scalars(query).all()
+        else:
+            rows = []
         ledger_owners = {ledger.id: ledger.user_id for ledger in ledgers}
         slots = {
             (account.user_id, account.sync_id): dict(
@@ -402,13 +420,14 @@ def get_account_balances(
                 owner_user_id=account.user_id,
                 name=account.name,
                 account_type=account.account_type,
-                currency=account.currency or "CNY",
+                currency=(account.currency or "CNY").strip().upper() or "CNY",
                 initial_balance=float(account.initial_balance or 0),
                 income=0.0,
                 expense=0.0,
                 transfer_in=0.0,
                 transfer_out=0.0,
                 hidden=account.hidden,
+                exclude_from_total=account.exclude_from_total,
             )
             for account in accounts
         }
@@ -440,6 +459,9 @@ def get_account_balances(
                 + slot["transfer_in"]
                 - slot["transfer_out"]
             )
+            # 不计入总资产(BeeCount #651):仍给出单账户余额,但不进 totals。
+            if slot["exclude_from_total"]:
+                continue
             total = totals.setdefault(
                 slot["currency"], dict(assets=0.0, liabilities=0.0, net_worth=0.0)
             )

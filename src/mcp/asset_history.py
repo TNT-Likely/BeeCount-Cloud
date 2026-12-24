@@ -29,17 +29,21 @@ def history(user, *, ledger_id=None, time_zone=None, tz_offset_minutes=0, base_c
     )
     with rt.SessionLocal() as db:
         ledgers = (
-            [require_ledger(db, user, ledger_id)]
+            [require_ledger(db, user, ledger_id, owner=True)]
             if ledger_id
             else [led for led in rt.live_ledgers(db, user.id) if led.user_id == user.id]
         )
         owners = {led.user_id for led in ledgers} or {user.id}
         accounts = db.scalars(
-            select(UserAccountProjection).where(UserAccountProjection.user_id.in_(owners))
+            select(UserAccountProjection).where(
+                UserAccountProjection.user_id.in_(owners),
+                # 不计入总资产(BeeCount #651)的账户不进净值历史。
+                UserAccountProjection.exclude_from_total.is_(False),
+            )
         ).all()
         account_map = {(acct.user_id, acct.sync_id): acct for acct in accounts}
         balances = {key: float(acct.initial_balance or 0) for key, acct in account_map.items()}
-        currencies = {acct.currency or "CNY" for acct in accounts}
+        currencies = {(acct.currency or "CNY").strip().upper() or "CNY" for acct in accounts}
         baseline_owner = next(iter(owners)) if len(owners) == 1 else user.id
         baseline = revision(db, [led.id for led in ledgers], baseline_owner)
         ledger_owners = {led.id: led.user_id for led in ledgers}
@@ -50,10 +54,10 @@ def history(user, *, ledger_id=None, time_zone=None, tz_offset_minutes=0, base_c
         ).all()
         owner = next(iter(owners)) if len(owners) == 1 else user.id
         base = (
-            base_currency
+            (base_currency or "").strip()
             or db.scalar(select(UserProfile.primary_currency).where(UserProfile.user_id == owner))
             or (next(iter(currencies)) if len(currencies) == 1 else "")
-        ).upper()
+        ).strip().upper()
         rates = {base: 1.0} if base else {}
         cached = db.scalar(
             select(ExchangeRateCache.payload_json).where(ExchangeRateCache.base_currency == base)
@@ -84,7 +88,7 @@ def history(user, *, ledger_id=None, time_zone=None, tz_offset_minutes=0, base_c
             totals = {}
             for key, balance in balances.items():
                 account = account_map[key]
-                currency = account.currency or "CNY"
+                currency = (account.currency or "CNY").strip().upper() or "CNY"
                 slot = totals.setdefault(currency, dict(assets=0.0, liabilities=0.0, net_worth=0.0))
                 if account.account_type in {"credit_card", "loan"}:
                     slot["assets"] += max(0.0, balance)

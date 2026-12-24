@@ -2,7 +2,12 @@ import { useMemo } from 'react'
 import { Card, CardContent, CardHeader, CardTitle, useT } from '@beecount/ui'
 
 import type { WorkspaceAccount } from '@beecount/api-client'
-import { Amount } from '@beecount/web-features'
+import {
+  ACCOUNT_TYPE_COLORS,
+  ACCOUNT_TYPE_ICON_URL,
+  Amount,
+  isCountedInTotal,
+} from '@beecount/web-features'
 
 interface Props {
   accounts: WorkspaceAccount[]
@@ -12,42 +17,14 @@ interface Props {
 }
 
 /**
- * 活跃账户 Top 5。按 `tx_count` 降序，排除估值类账户（real_estate / vehicle /
- * investment / insurance / social_fund / loan）——它们只有初始余额估值，不
- * 参与日常记账，放进"活跃度"排行会干扰视觉。
+ * 活跃账户 Top 5。按 `tx_count` 降序，统一覆盖全部 14 种账户类型，
+ * 排除已隐藏与「不计入总资产」的账户。
  */
-const EXCLUDE_TYPES = new Set([
-  'real_estate',
-  'vehicle',
-  'investment',
-  'insurance',
-  'social_fund',
-  'loan'
-])
-
-// 账户类型 → 品牌 SVG 路径（与 AccountsPanel 一致，无导出引用降低耦合）
-const TYPE_ICON_URL: Record<string, string> = {
-  cash: '/icons/account/cash.svg',
-  bank_card: '/icons/account/bank_card.svg',
-  credit_card: '/icons/account/credit_card.svg',
-  alipay: '/icons/account/alipay.svg',
-  wechat: '/icons/account/wechat.svg',
-  other: '/icons/account/other_account.svg'
-}
-const TYPE_COLORS: Record<string, string> = {
-  cash: '#10b981',
-  bank_card: '#3b82f6',
-  credit_card: '#ef4444',
-  alipay: '#06b6d4',
-  wechat: '#22c55e',
-  other: '#64748b'
-}
-
 export function HomeTopAccounts({ accounts, currency = 'CNY', onSelectAccount }: Props) {
   const t = useT()
   const top = useMemo(() => {
     const withStats = accounts
-      .filter((a) => !EXCLUDE_TYPES.has(a.account_type || ''))
+      .filter((a) => !a.hidden && isCountedInTotal(a))
       .map((a) => ({
         raw: a,
         id: a.id,
@@ -78,8 +55,8 @@ export function HomeTopAccounts({ accounts, currency = 'CNY', onSelectAccount }:
           <ul className="space-y-2.5">
             {top.list.map((a, i) => {
               const pct = top.maxCount > 0 ? (a.count / top.maxCount) * 100 : 0
-              const iconUrl = TYPE_ICON_URL[a.type] || TYPE_ICON_URL.other
-              const color = TYPE_COLORS[a.type] || '#64748b'
+              const iconUrl = ACCOUNT_TYPE_ICON_URL[a.type] || ACCOUNT_TYPE_ICON_URL.other
+              const color = ACCOUNT_TYPE_COLORS[a.type] || '#64748b'
               return (
                 <li
                   key={a.id || `${a.name}-${i}`}

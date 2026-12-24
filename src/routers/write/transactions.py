@@ -43,6 +43,12 @@ async def create_tx(
     )
     if replay:
         return replay
+    _validate_shared_ledger_tx_references(
+        db=db,
+        ledger=ledger,
+        current_user=current_user,
+        payload=payload,
+    )
     # 旧架构这里要跑 _resolve_tx_dictionary_payload 去 UserAccount/Category/Tag
     # 三张投影表里查 id / 建 row。新架构所有实体都是 snapshot 里的 syncId,
     # web UI 下拉选项也从 snapshot 读,account_id / category_id / tag_ids 直接
@@ -99,6 +105,12 @@ async def update_tx(
         ledger=ledger,
         current_user=current_user,
         entity_sync_id=tx_id,
+    )
+    _validate_shared_ledger_tx_references(
+        db=db,
+        ledger=ledger,
+        current_user=current_user,
+        payload=payload,
     )
     # 跟 create_tx 同样改动:account/category/tag 的 id 直接走 snapshot syncId,
     # 不再经 UserAccount 投影表。
