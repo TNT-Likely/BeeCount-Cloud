@@ -81,6 +81,18 @@ _READ_SCOPE_DEP = (
     else require_scopes(SCOPE_WEB_READ)
 )
 
+_VALID_CATEGORY_KINDS = frozenset({"expense", "income", "transfer"})
+
+
+def normalize_category_kind(kind: str | None) -> str:
+    """Return a display kind the Web client can index.
+
+    Older clients could sync categories with an unknown numeric ``kind``.
+    Keep storage untouched, but expose those legacy rows under ``expense`` so
+    the category page stays usable and the rows remain editable/deletable.
+    """
+    return kind if kind in _VALID_CATEGORY_KINDS else "expense"
+
 
 def _is_admin(current_user: User) -> bool:
     """单用户隔离模型下,read 路由永远按 current_user 过滤 —— admin 角色只
@@ -711,6 +723,7 @@ __all__ = [
     '_to_utc',
     '_projection_totals',
     'round_currency_amount',
+    'normalize_category_kind',
     '_bucket_key',
     '_analytics_range',
     '_csv_field',

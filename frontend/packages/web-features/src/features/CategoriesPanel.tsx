@@ -25,9 +25,9 @@ import { CategoryPickerDialog } from '../components/CategoryPickerDialog'
 import { getIconGroupsByKind, type CategoryIconItem } from '../lib/categoryIconGroups'
 import { useSingleFlight } from '../lib/singleFlight'
 import type { CategoryForm } from '../forms'
-import { categoryParent, groupCategories } from '../lib/categoryHierarchy'
+import { categoryKindCounts, categoryParent, groupCategories, normalizeCategoryKind } from '../lib/categoryHierarchy'
 
-type CategoryKind = 'expense' | 'income' | 'transfer'
+import type { CategoryKind } from '../lib/categoryHierarchy'
 
 /** 用户能新建的分类类型。`transfer` 是虚拟分类(转账自动归类),系统种子,
  *  app 端也不允许用户手动创建,这里同步限制。 */
@@ -258,7 +258,7 @@ function CategoriesCardBody({
     }
     const { topLevels, childrenByParent } = groupCategories(rows)
     for (const row of topLevels) {
-      const kind = (row.kind as CategoryKind) || 'expense'
+      const kind = normalizeCategoryKind(row.kind)
       parentsByKind[kind].push(row)
     }
     for (const kind of Object.keys(parentsByKind) as CategoryKind[]) {
@@ -274,11 +274,7 @@ function CategoriesCardBody({
     return { parentsByKind, childrenByParent }
   }, [rows])
   const kindCounts = useMemo(
-    () => ({
-      expense: rows.filter((r) => r.kind === 'expense').length,
-      income: rows.filter((r) => r.kind === 'income').length,
-      transfer: rows.filter((r) => r.kind === 'transfer').length
-    }),
+    () => categoryKindCounts(rows),
     [rows]
   )
 

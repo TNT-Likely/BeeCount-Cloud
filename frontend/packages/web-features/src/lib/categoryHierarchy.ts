@@ -2,6 +2,25 @@ import type { ReadCategory } from '@beecount/api-client'
 
 type CategoryLink = Pick<ReadCategory, 'id' | 'name' | 'kind' | 'level' | 'parent_name' | 'parent_sync_id'>
 
+export type CategoryKind = 'expense' | 'income' | 'transfer'
+
+/**
+ * Unknown kinds can exist in legacy cloud rows (for example numeric values
+ * synced by older clients). Treat them as expense so UI code never indexes a
+ * missing tab bucket or crashes before showing the category list.
+ */
+export function normalizeCategoryKind(kind: string | null | undefined): CategoryKind {
+  return kind === 'income' || kind === 'transfer' ? kind : 'expense'
+}
+
+export function categoryKindCounts<T extends { kind?: string | null }>(
+  rows: readonly T[],
+): Record<CategoryKind, number> {
+  const counts: Record<CategoryKind, number> = { expense: 0, income: 0, transfer: 0 }
+  for (const row of rows) counts[normalizeCategoryKind(row.kind)] += 1
+  return counts
+}
+
 /** Stable identity is authoritative. Names only resolve clients without an ID. */
 export function categoryParent<T extends CategoryLink>(row: CategoryLink, rows: readonly T[]): T | undefined {
   const candidates = rows.filter((parent) =>

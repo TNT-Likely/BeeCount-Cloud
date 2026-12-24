@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { WorkspaceCategory } from '@beecount/api-client'
-import { categoryIsChild, categoryParent, groupCategories } from '../../../packages/web-features/src/lib/categoryHierarchy'
+import {
+  categoryIsChild,
+  categoryKindCounts,
+  categoryParent,
+  groupCategories,
+  normalizeCategoryKind,
+} from '../../../packages/web-features/src/lib/categoryHierarchy'
 
 const category = (id: string, name: string, extra: Partial<WorkspaceCategory> = {}): WorkspaceCategory => ({
   id, name, kind: 'expense', level: 1, sort_order: 0, icon: null, icon_type: null,
@@ -46,5 +52,25 @@ describe('category parent identity', () => {
       expect(categoryParent(child, [parent, child])).toBeUndefined()
     }
     expect(categoryParent({ ...child, parent_sync_id: 'child' }, [child])).toBeUndefined()
+  })
+})
+
+describe('category kind fallback', () => {
+  it('maps unknown kinds to expense and counts them in the visible expense tab', () => {
+    const legacy = category('bad', '2026-10-31 15', { kind: '17' as WorkspaceCategory['kind'] })
+    const rows = [
+      legacy,
+      category('exp', '餐饮'),
+      category('inc', '工资', { kind: 'income' }),
+      category('tr', '转账', { kind: 'transfer' }),
+    ]
+
+    expect(normalizeCategoryKind(legacy.kind)).toBe('expense')
+    expect(normalizeCategoryKind(undefined)).toBe('expense')
+    expect(categoryKindCounts(rows)).toEqual({ expense: 2, income: 1, transfer: 1 })
+
+    const parentsByKind: Record<string, WorkspaceCategory[]> = { expense: [], income: [], transfer: [] }
+    for (const row of rows) parentsByKind[normalizeCategoryKind(row.kind)].push(row)
+    expect(parentsByKind.expense.map((row) => row.id)).toEqual(['bad', 'exp'])
   })
 })

@@ -442,7 +442,7 @@ def list_categories(
         ReadCategoryOut(
             id=row.sync_id,
             name=row.name or "",
-            kind=row.kind or "",
+            kind=normalize_category_kind(row.kind) if row.kind else "",
             level=int(row.level or 0),
             sort_order=int(row.sort_order or 0),
             icon=row.icon,

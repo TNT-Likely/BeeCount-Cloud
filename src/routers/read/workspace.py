@@ -780,7 +780,7 @@ def list_workspace_categories(
         name = (cat.name or "").strip()
         if not name:
             continue
-        kind = cat.kind or "expense"
+        kind = normalize_category_kind(cat.kind)
         sync_id = cat.sync_id
         all_categories.append(
             WorkspaceCategoryOut(
