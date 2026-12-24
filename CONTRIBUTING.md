@@ -4,10 +4,14 @@
 
 ## 提交 PR
 
-1. Fork 本仓库并创建特性分支；
-2. 开发环境与运行方式见 [README](README.md)；
-3. 提交前确保后端/前端测试通过，PR 描述中说明变更内容与动机；
-4. 勾选 PR 模板中的贡献者许可条款确认框。
+1. Fork 本仓库并创建特性分支，开发环境与运行方式见 [README](README.md)；
+2. **先对齐再动大改动**：较大功能、数据库 Schema / Alembic 迁移或同步协议改动（S3/S4 级）请先在 Issue 中与维护者对齐方案，再动手编码提 PR，避免返工；
+3. **标题规范**：PR 标题须使用中文 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/v1.0.0/)（如 `feat(sync): ...`、`fix(web): ...`），末尾不加标点；
+4. **分层自测要求**：
+   - 纯文档 / `.github` 维护改动（Tier S）无需运行重型后端/前端测试；
+   - 后端 / API 改动（Tier A）请运行相关 `pytest` / `ruff` / `mypy` 检查并说明结果；Web 前端界面改动（Tier B）请同时验证 `pnpm build` / `pnpm test` 并建议附前后对照截图；
+   - 如受本地环境限制某项未能执行，请**保持 `[ ]` 未勾选**，并勾选「不适用或未执行」注明原因，切勿勾选 `[x]` 后又标注未执行；
+5. 在 PR 描述中说明变更内容与动机，并勾选 PR 模板中的贡献者许可条款确认框。
 
 ## 贡献者许可条款（Contributor License Terms）
 
@@ -27,10 +31,14 @@ Thanks for your interest in BeeCount Cloud! Issues and pull requests are welcome
 
 ### Submitting a PR
 
-1. Fork the repository and create a feature branch;
-2. See the [README](README.md) for development setup;
-3. Make sure backend/frontend tests pass, and describe the what & why in your PR;
-4. Check the Contributor License Terms box in the PR template.
+1. Fork the repository and create a feature branch (see [README](README.md) for development setup);
+2. **Align large changes in an Issue first**: for larger features, database schema / Alembic migrations, or sync protocol changes (S3/S4), please open an Issue and align on the design with the maintainer before coding a PR;
+3. **PR title convention**: PR titles must follow Chinese [Conventional Commits](https://www.conventionalcommits.org/) (e.g. `feat(sync): ...`, `fix(web): ...`) with no trailing punctuation;
+4. **Tiered self-test expectations**:
+   - Docs / `.github`-only maintenance PRs (Tier S) can skip heavy backend/frontend test suites;
+   - Backend / API changes (Tier A) should run relevant `pytest` / `ruff` / `mypy` checks and report results; Web UI changes under `frontend/apps/web/src/` (Tier B) should also verify `pnpm build` / `pnpm test` and ideally attach before/after screenshots;
+   - If local environment limitations prevent running a check, **keep `[ ]` unchecked** and check "N/A or not run" with your reason instead of checking `[x]`;
+5. Describe the what & why in your PR body, and check the Contributor License Terms box in the PR template.
 
 ### Contributor License Terms
 
