@@ -17,6 +17,7 @@ import { dictionaries } from './i18n'
 import en from './i18n/en'
 import zhCN from './i18n/zh-CN'
 import zhTW from './i18n/zh-TW'
+import it_ from './i18n/it'
 import { localizeError } from './i18n/errors'
 import {
   formatAmountCny,
@@ -34,6 +35,8 @@ describe('i18n locale runtime', () => {
     expect(normalizeLocale('zh-HK')).toBe('zh-TW')
     expect(normalizeLocale('zh-CN')).toBe('zh-CN')
     expect(normalizeLocale('en-US')).toBe('en')
+    expect(normalizeLocale('it-IT')).toBe('it')
+    expect(normalizeLocale('it')).toBe('it')
   })
 
   it('detects browser locale and persists to localStorage', () => {
@@ -146,6 +149,7 @@ describe('i18n parity', () => {
   const enKeys = new Set(Object.keys(en))
   const zhCNKeys = new Set(Object.keys(zhCN))
   const zhTWKeys = new Set(Object.keys(zhTW))
+  const itKeys = new Set(Object.keys(it_))
 
   const diff = (a: Set<string>, b: Set<string>) =>
     [...a].filter((k) => !b.has(k)).sort()
@@ -153,6 +157,7 @@ describe('i18n parity', () => {
   const cases = [
     { name: 'zh-CN', keys: zhCNKeys },
     { name: 'zh-TW', keys: zhTWKeys },
+    { name: 'it', keys: itKeys },
   ] as const
 
   for (const { name, keys } of cases) {
@@ -196,8 +201,16 @@ describe('i18n parity', () => {
     })
   }
 
+  it('it 的占位符与 en 一致', () => {
+    const placeholders = (v: string) => (v.match(/\{\w+\}/g) ?? []).sort().join(',')
+    const mismatched = Object.entries(it_)
+      .filter(([k, v]) => k in en && placeholders(v) !== placeholders(en[k as keyof typeof en]))
+      .map(([k]) => k)
+    expect(mismatched, `it 占位符不一致:\n  ${mismatched.join('\n  ')}`).toEqual([])
+  })
+
   it('每个 locale 的所有值都是非空字符串', () => {
-    for (const [name, dict] of Object.entries({ en, 'zh-CN': zhCN, 'zh-TW': zhTW })) {
+    for (const [name, dict] of Object.entries({ en, 'zh-CN': zhCN, 'zh-TW': zhTW, it: it_ })) {
       const blanks = Object.entries(dict).filter(
         ([, value]) => typeof value !== 'string' || value.trim() === '',
       )
