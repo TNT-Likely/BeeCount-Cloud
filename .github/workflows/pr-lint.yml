@@ -1,9 +1,10 @@
 name: PR Lint
 
-# 外部 PR 基础规范检查（安全模式：pull_request_target + actions/github-script，
-# 不 checkout fork 代码、不执行 PR 代码、不做 shell 插值）。
-# 仅面向外部贡献者（跳过草稿、Bot 及维护者/协作者），在发现格式缺项时发/更新一条
-# 幂等中文提示评论；全部通过后自动清理评论。
+# 外部 PR 基础规范检查（安全模式：pull_request_target + Actions Policy 精确白名单 +
+# actions/github-script，不 checkout fork 代码、不执行 PR 代码、不做 shell 插值）。
+# 维护者（OWNER / MEMBER / COLLABORATOR）、Bot 与草稿 PR 在 Job 顶层直接跳过（0 Runner 消耗、0 失败邮件）。
+# 失败时输出红灯 Check 与中文 Job Summary；不抢先在 Stage 0 合理性审查前发首条评论，
+# 若已存在 <!-- beecount-pr-lint-bot --> 评论则原地更新，校验通过时自动清理旧评论与 needs-info 标签。
 on:
   pull_request_target:
     types: [opened, edited, reopened, synchronize, ready_for_review]
@@ -19,14 +20,30 @@ concurrency:
 
 jobs:
   lint:
+    if: >-
+      !github.event.pull_request.draft &&
+      github.event.pull_request.author_association != 'OWNER' &&
+      github.event.pull_request.author_association != 'MEMBER' &&
+      github.event.pull_request.author_association != 'COLLABORATOR' &&
+      github.event.pull_request.user.type != 'Bot' &&
+      !endsWith(github.event.pull_request.user.login, '[bot]')
     runs-on: ubuntu-latest
     steps:
       - name: Validate PR metadata & checklist
         uses: actions/github-script@v7
         with:
           script: |
-            const pr = context.payload.pull_request;
-            if (!pr) return;
+            const eventPr = context.payload.pull_request;
+            if (!eventPr) return;
+
+            const { owner, repo } = context.repo;
+            const pull_number = eventPr.number;
+
+            const { data: pr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number,
+            });
 
             if (pr.draft) {
               core.info('skip lint: draft PR');
@@ -44,8 +61,6 @@ jobs:
               return;
             }
 
-            const { owner, repo } = context.repo;
-            const pull_number = pr.number;
             const title = (pr.title || '').trim();
             const body = (pr.body || '').trim();
             const bodyNoComments = body.replace(/<!--[\s\S]*?-->/g, '');
@@ -231,80 +246,82 @@ jobs:
               );
             }
 
-            // 8. 幂等处理评论（尊重维护者 TNT-Likely 已提交的正式 Review）
+            // 8. 写 Job Summary + 仅清理/原地刷新已有 bot 评论（不在 Stage 0 合理性审查前抢发新评论）
             const MARKER = '<!-- beecount-pr-lint-bot -->';
             const existingComments = await github.paginate(
               github.rest.issues.listComments,
               { owner, repo, issue_number: pull_number, per_page: 100 },
             );
-            const botComment = existingComments.find(c => (c.body || '').includes(MARKER));
+            const botComments = existingComments.filter(c => (c.body || '').includes(MARKER));
+            const botComment = botComments[0];
 
-            if (errors.length === 0 && warnings.length === 0) {
-              if (botComment) {
+            if (errors.length === 0) {
+              for (const c of botComments) {
                 await github.rest.issues.deleteComment({
-                  owner, repo, comment_id: botComment.id,
+                  owner, repo, comment_id: c.id,
                 });
               }
-              core.info('pr lint passed');
-              return;
-            }
-
-            const reviews = await github.paginate(
-              github.rest.pulls.listReviews,
-              { owner, repo, pull_number, per_page: 100 },
-            );
-            const hasMaintainerReview = reviews.some(r =>
-              (r.user?.login || '').toLowerCase() === 'tnt-likely' &&
-              ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED'].includes((r.state || '').toUpperCase())
-            );
-
-            if (hasMaintainerReview) {
-              core.info(
-                `skip lint comment: TNT-Likely already submitted a formal review (errors=${errors.length}, warnings=${warnings.length})`
-              );
-              return;
-            }
-
-            const lines = [MARKER];
-            if (errors.length > 0) {
-              lines.push(
-                `感谢提交 PR！当前改动分级为 **${tierLabelMap[tier]}**，以下基础规范项还需完善，方便维护者更快完成复核：`,
-                '',
-                ...errors.map(e => `- ❌ ${e}`),
-              );
-              if (warnings.length > 0) {
-                lines.push(
-                  '',
-                  '另外有一条可选建议（不阻塞检查通过）：',
-                  ...warnings.map(w => `- 💡 ${w}`),
-                );
+              try {
+                await github.rest.issues.removeLabel({
+                  owner, repo, issue_number: pull_number, name: 'needs-info',
+                });
+              } catch (err) {
+                if (err.status !== 404) throw err;
               }
+              const okLines = [
+                `### ✅ PR Lint 通过（${tierLabelMap[tier]}）`,
+                '',
+                '基础规范检查全部通过。',
+              ];
+              if (warnings.length > 0) {
+                okLines.push('', '#### 💡 可选建议（不阻塞检查通过）', ...warnings.map(w => `- ${w}`));
+              }
+              await core.summary.addRaw(okLines.join('\n') + '\n').write();
+              core.info(`pr lint passed (${warnings.length} advisory note(s))`);
+              return;
+            }
+
+            const lines = [
+              MARKER,
+              `感谢提交 PR！当前改动分级为 **${tierLabelMap[tier]}**，以下基础规范项还需完善，方便维护者更快完成复核：`,
+              '',
+              ...errors.map(e => `- ❌ ${e}`),
+            ];
+            if (warnings.length > 0) {
               lines.push(
                 '',
-                '直接编辑 PR 标题 / 正文或推送新提交后，检查会自动重新运行；全部通过后本评论会自动清理。',
-              );
-            } else {
-              lines.push(
-                `感谢提交 PR！基础规范检查已通过（当前改动分级：**${tierLabelMap[tier]}**），补充以下友好建议（不阻塞检查通过）：`,
-                '',
+                '另外有一条可选建议（不阻塞检查通过）：',
                 ...warnings.map(w => `- 💡 ${w}`),
               );
             }
-            lines.push('', '> 🤖 自动分析，未人工复核');
-
+            lines.push(
+              '',
+              '直接编辑 PR 标题 / 正文或推送新提交后，检查会自动重新运行；全部通过后本评论会自动清理。',
+              '',
+              '> 🤖 自动分析，未人工复核',
+            );
             const commentBody = lines.join('\n');
+
+            await core.summary.addRaw(`### ❌ PR Lint 未通过（${tierLabelMap[tier]}）\n\n${commentBody}\n`).write();
+
             if (botComment) {
-              await github.rest.issues.updateComment({
-                owner, repo, comment_id: botComment.id, body: commentBody,
-              });
+              const reviews = await github.paginate(
+                github.rest.pulls.listReviews,
+                { owner, repo, pull_number, per_page: 100 },
+              );
+              const hasMaintainerReview = reviews.some(r =>
+                (r.user?.login || '').toLowerCase() === 'tnt-likely' &&
+                ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED'].includes((r.state || '').toUpperCase())
+              );
+              if (hasMaintainerReview) {
+                core.info(`skip lint comment update: TNT-Likely already submitted a formal review (errors=${errors.length})`);
+              } else {
+                await github.rest.issues.updateComment({
+                  owner, repo, comment_id: botComment.id, body: commentBody,
+                });
+              }
             } else {
-              await github.rest.issues.createComment({
-                owner, repo, issue_number: pull_number, body: commentBody,
-              });
+              core.info('No existing lint comment yet; reporting via Check + Job Summary so Stage 0 rationality review runs first.');
             }
 
-            if (errors.length > 0) {
-              core.setFailed(`pr lint found ${errors.length} problem(s)`);
-            } else {
-              core.info(`pr lint passed with ${warnings.length} advisory note(s)`);
-            }
+            core.setFailed(`pr lint found ${errors.length} problem(s)`);
