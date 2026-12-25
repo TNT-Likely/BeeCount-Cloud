@@ -141,7 +141,7 @@ describe('compact amount locale unit', () => {
  * 繁体中文按维护偏好允许暂缺翻译，验证真实 LocaleProvider 的英文回退。
  *
  * 同步原则:
- *   - 加新 key 必须中英文都加；繁体中文仅按明确请求更新
+ *   - 加新 key 必须中英文都加；繁体中文、意大利语仅按明确请求更新(缺 key 回退英文)
  *   - 删 key 也必须三处一起删
  *   - 复数 / 占位符模板格式可以不同,但 key 必须存在
  */
@@ -163,8 +163,8 @@ describe('i18n parity', () => {
   for (const { name, keys } of cases) {
     it(`${name} 包含 en 全部 key 或使用英文回退`, () => {
       const missing = diff(enKeys, keys)
-      if (name === 'zh-TW') {
-        vi.stubGlobal('window', { localStorage: { getItem: () => 'zh-TW' } })
+      if (name === 'zh-TW' || name === 'it') {
+        vi.stubGlobal('window', { localStorage: { getItem: () => name } })
         try {
           function Probe() {
             const t = useT()
