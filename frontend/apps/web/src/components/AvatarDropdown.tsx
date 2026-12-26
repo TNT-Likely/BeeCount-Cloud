@@ -248,6 +248,9 @@ export function AvatarDropdown({
             <Segment active={locale === 'en'} onClick={() => setLocale('en')} title="English">
               EN
             </Segment>
+            <Segment active={locale === 'it'} onClick={() => setLocale('it')} title="Italiano">
+              IT
+            </Segment>
           </PreferenceRow>
 
           {/* Actions:logout */}

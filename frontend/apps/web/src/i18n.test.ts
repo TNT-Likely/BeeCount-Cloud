@@ -17,6 +17,7 @@ import { dictionaries } from './i18n'
 import en from './i18n/en'
 import zhCN from './i18n/zh-CN'
 import zhTW from './i18n/zh-TW'
+import it_ from './i18n/it'
 import { localizeError } from './i18n/errors'
 import {
   formatAmountCny,
@@ -34,6 +35,8 @@ describe('i18n locale runtime', () => {
     expect(normalizeLocale('zh-HK')).toBe('zh-TW')
     expect(normalizeLocale('zh-CN')).toBe('zh-CN')
     expect(normalizeLocale('en-US')).toBe('en')
+    expect(normalizeLocale('it-IT')).toBe('it')
+    expect(normalizeLocale('it')).toBe('it')
   })
 
   it('detects browser locale and persists to localStorage', () => {
@@ -138,7 +141,7 @@ describe('compact amount locale unit', () => {
  * 繁体中文按维护偏好允许暂缺翻译，验证真实 LocaleProvider 的英文回退。
  *
  * 同步原则:
- *   - 加新 key 必须中英文都加；繁体中文仅按明确请求更新
+ *   - 加新 key 必须中英文都加；繁体中文、意大利语仅按明确请求更新(缺 key 回退英文)
  *   - 删 key 也必须三处一起删
  *   - 复数 / 占位符模板格式可以不同,但 key 必须存在
  */
@@ -146,6 +149,7 @@ describe('i18n parity', () => {
   const enKeys = new Set(Object.keys(en))
   const zhCNKeys = new Set(Object.keys(zhCN))
   const zhTWKeys = new Set(Object.keys(zhTW))
+  const itKeys = new Set(Object.keys(it_))
 
   const diff = (a: Set<string>, b: Set<string>) =>
     [...a].filter((k) => !b.has(k)).sort()
@@ -153,13 +157,14 @@ describe('i18n parity', () => {
   const cases = [
     { name: 'zh-CN', keys: zhCNKeys },
     { name: 'zh-TW', keys: zhTWKeys },
+    { name: 'it', keys: itKeys },
   ] as const
 
   for (const { name, keys } of cases) {
     it(`${name} 包含 en 全部 key 或使用英文回退`, () => {
       const missing = diff(enKeys, keys)
-      if (name === 'zh-TW') {
-        vi.stubGlobal('window', { localStorage: { getItem: () => 'zh-TW' } })
+      if (name === 'zh-TW' || name === 'it') {
+        vi.stubGlobal('window', { localStorage: { getItem: () => name } })
         try {
           function Probe() {
             const t = useT()
@@ -196,8 +201,16 @@ describe('i18n parity', () => {
     })
   }
 
+  it('it 的占位符与 en 一致', () => {
+    const placeholders = (v: string) => (v.match(/\{\w+\}/g) ?? []).sort().join(',')
+    const mismatched = Object.entries(it_)
+      .filter(([k, v]) => k in en && placeholders(v) !== placeholders(en[k as keyof typeof en]))
+      .map(([k]) => k)
+    expect(mismatched, `it 占位符不一致:\n  ${mismatched.join('\n  ')}`).toEqual([])
+  })
+
   it('每个 locale 的所有值都是非空字符串', () => {
-    for (const [name, dict] of Object.entries({ en, 'zh-CN': zhCN, 'zh-TW': zhTW })) {
+    for (const [name, dict] of Object.entries({ en, 'zh-CN': zhCN, 'zh-TW': zhTW, it: it_ })) {
       const blanks = Object.entries(dict).filter(
         ([, value]) => typeof value !== 'string' || value.trim() === '',
       )
