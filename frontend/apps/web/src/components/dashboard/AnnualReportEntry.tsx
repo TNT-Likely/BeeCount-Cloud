@@ -1,176 +1,322 @@
-import { useCallback, useEffect, useState } from 'react'
-
-import { fetchWorkspaceLedgerCounts } from '@beecount/api-client'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { fetchAnnualStory, fetchWorkspaceLedgerCounts } from '@beecount/api-client'
 import {
   AnnualReportPage,
   fetchAnnualReportData,
   type AnnualReportData,
   ANNUAL_REPORT_TKEY as TKEY,
 } from '@beecount/web-features'
-import { useT } from '@beecount/ui'
-
+import { useLocale } from '@beecount/ui'
+import { storyDocument } from '../../annual-story/document'
+import { invitationYear } from '../../annual-story/reminder'
 import { useAuth } from '../../context/AuthContext'
 import { useLedgers } from '../../context/LedgersContext'
 
 export type AnnualReportLauncherProps = {
-  open: boolean
   onClose: () => void
+  invitedYear: number | null
+  enabled: boolean | null
+  onToggle: (enabled: boolean) => void
+  onViewed: (year: number) => void
 }
 
-/**
- * 年度报告启动器 — 受控组件,从 Avatar dropdown 触发。
- *
- * 流程:
- *   open=true → 显示「选择年份」mini-dialog → 选年 → 拉数据(loading 态)
- *     → 数据足够 → AnnualReportPage 全屏 carousel
- *     → 数据不足(< 30 笔) → 提示后退出
- *
- * 不在页面上常驻,只在 open 时挂载。Year picker 用 fixed overlay 形式,
- * 避免依赖父级布局。
- */
-export function AnnualReportLauncher({ open, onClose }: AnnualReportLauncherProps) {
-  const t = useT()
+export function AnnualReportLauncher({
+  onClose,
+  invitedYear,
+  enabled,
+  onToggle,
+  onViewed,
+}: AnnualReportLauncherProps) {
+  const { t, locale } = useLocale()
   const { token } = useAuth()
   const { activeLedgerId, currentLedger, currency } = useLedgers()
-
-  const [phase, setPhase] = useState<'picker' | 'loading' | 'report'>('picker')
+  const [loading, setLoading] = useState(invitedYear !== null)
   const [data, setData] = useState<AnnualReportData | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [yearOptions, setYearOptions] = useState<number[] | null>(null)
-
+  const [firstDate, setFirstDate] = useState<Date | null>(null)
+  const [immersive, setImmersive] = useState(invitedYear !== null)
+  const [player, setPlayer] = useState<{ html: string; year: number; complete: boolean } | null>(null)
+  const [failedYear, setFailedYear] = useState<number | null>(null)
+  const request = useRef<AbortController | null>(null)
+  const modal = useRef<HTMLDialogElement>(null)
+  const frame = useRef<HTMLIFrameElement>(null)
+  const viewed = useRef(onViewed)
+  viewed.current = onViewed
+  const startDay = currentLedger?.month_start_day ?? 1
   const thisYear = new Date().getFullYear()
+  const preferred = invitationYear(new Date(), startDay) ?? thisYear
 
-  // open 切到 false 时复位
-  useEffect(() => {
-    if (!open) {
-      setPhase('picker')
-      setData(null)
-      setError(null)
-      setYearOptions(null)
-    }
-  }, [open])
+  useLayoutEffect(() => {
+    const node = modal.current
+    node?.showModal()
+    return () => node?.close()
+  }, [data])
 
-  // 打开时按 first_tx_at 算可选年份范围
   useEffect(() => {
-    if (!open || !token || !activeLedgerId) return
+    if (!activeLedgerId || invitedYear !== null) return
     let cancelled = false
-    fetchWorkspaceLedgerCounts(token, { ledgerId: activeLedgerId })
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 15000)
+    fetchWorkspaceLedgerCounts(token, { ledgerId: activeLedgerId, signal: controller.signal })
       .then((counts) => {
         if (cancelled) return
-        const firstYear = counts.first_tx_at
-          ? new Date(counts.first_tx_at).getFullYear()
-          : thisYear
-        const years: number[] = []
-        for (let y = thisYear; y >= firstYear; y--) years.push(y)
-        setYearOptions(years.length > 0 ? years : [thisYear])
+        const first = counts.first_tx_at ? new Date(counts.first_tx_at) : new Date()
+        setFirstDate(Number.isNaN(first.getTime()) ? new Date() : first)
       })
       .catch(() => {
-        if (cancelled) return
-        // 拉失败时退化成只显示当前年
-        setYearOptions([thisYear])
+        if (!cancelled) setFirstDate(new Date())
       })
+      .finally(() => clearTimeout(timeout))
     return () => {
       cancelled = true
+      controller.abort()
+      clearTimeout(timeout)
     }
-  }, [open, token, activeLedgerId, thisYear])
+  }, [token, activeLedgerId, invitedYear])
+
+  const carry = immersive && firstDate && firstDate.getMonth() === 0 && firstDate.getDate() < startDay
+  const firstYear = firstDate ? Math.max(1901, firstDate.getFullYear() - (carry ? 1 : 0)) : thisYear
+  const yearOptions = Array.from({ length: Math.max(1, thisYear - firstYear + 1) }, (_, i) => thisYear - i)
+  if (yearOptions.includes(preferred) && preferred !== thisYear) {
+    yearOptions.splice(yearOptions.indexOf(preferred), 1)
+    yearOptions.unshift(preferred)
+  }
+
+  const fail = useCallback(
+    (year: number) => {
+      setPlayer(null)
+      setLoading(false)
+      setFailedYear(year)
+      setError(t('annualReport.inviteFailed'))
+    },
+    [t],
+  )
 
   const handlePick = useCallback(
     async (year: number) => {
       if (!token || !activeLedgerId) return
-      setPhase('loading')
+      setLoading(true)
       setError(null)
+      setFailedYear(null)
+      request.current?.abort()
+      const controller = new AbortController()
+      request.current = controller
+      const timeout = setTimeout(() => {
+        controller.abort()
+        if (request.current === controller) fail(year)
+      }, 15000)
       try {
-        const ledger = {
-          id: activeLedgerId,
-          name: currentLedger?.ledger_name || '',
-          currency: currency || 'CNY',
+        if (immersive) {
+          const [story, { default: template }] = await Promise.all([
+            fetchAnnualStory(token, activeLedgerId, year, controller.signal),
+            import('../../annual-story/player.html?raw'),
+          ])
+          if (controller.signal.aborted) return
+          if (!story) {
+            setError(t('annualReport.story.empty'))
+            setLoading(false)
+            return
+          }
+          const html = storyDocument(template, { ...story, locale, invited: invitedYear !== null }, year)
+          setPlayer({ html, year, complete: story.fullYear === true })
+        } else {
+          const ledger = {
+            id: activeLedgerId,
+            name: currentLedger?.ledger_name || '',
+            currency: currency || 'CNY',
+          }
+          const result = await fetchAnnualReportData(token, ledger, year)
+          if (controller.signal.aborted) return
+          if (!result.hasSufficientData) {
+            setError(t(TKEY.insufficientDataTitle) + ' — ' + t(TKEY.insufficientDataBody))
+            setLoading(false)
+            return
+          }
+          setData(result)
+          if (new Date() >= new Date(year + 1, 0, startDay)) viewed.current(year)
         }
-        const d = await fetchAnnualReportData(token, ledger, year)
-        if (!d.hasSufficientData) {
-          setError(`${t(TKEY.insufficientDataTitle)} — ${t(TKEY.insufficientDataBody)}`)
-          setPhase('picker')
-          return
-        }
-        setData(d)
-        setPhase('report')
-      } catch (e) {
-        console.error('[annual-report] fetch failed', e)
-        setError(t(TKEY.entryBannerError))
-        setPhase('picker')
+      } catch {
+        if (!controller.signal.aborted) fail(year)
+      } finally {
+        clearTimeout(timeout)
       }
     },
-    [token, activeLedgerId, currentLedger?.ledger_name, currency, t],
+    [
+      token,
+      activeLedgerId,
+      currentLedger?.ledger_name,
+      currency,
+      t,
+      immersive,
+      locale,
+      invitedYear,
+      startDay,
+      fail,
+    ],
   )
 
-  if (!open) return null
+  const pick = useRef(handlePick)
+  pick.current = handlePick
+  useEffect(() => {
+    if (invitedYear !== null) void pick.current(invitedYear)
+    return () => request.current?.abort()
+  }, [invitedYear])
 
-  // 报告全屏:覆盖整个页面
-  if (phase === 'report' && data) {
-    return <AnnualReportPage data={data} onClose={onClose} />
-  }
+  // A sandboxed iframe has an opaque origin. Accept only the current player window.
+  useLayoutEffect(() => {
+    if (!player) return
+    const timeout = setTimeout(() => fail(player.year), 15000)
+    const ready = (event: MessageEvent) => {
+      if (
+        !frame.current ||
+        event.source !== frame.current.contentWindow ||
+        event.data !== 'annual-story-ready'
+      )
+        return
+      clearTimeout(timeout)
+      window.removeEventListener('message', ready)
+      setLoading(false)
+      if (player.complete) viewed.current(player.year)
+    }
+    window.addEventListener('message', ready)
+    return () => {
+      clearTimeout(timeout)
+      window.removeEventListener('message', ready)
+    }
+  }, [player, fail])
 
-  // Year picker / loading 态:小弹窗
+  if (data) return <AnnualReportPage data={data} onClose={onClose} />
+  const direct = invitedYear !== null
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={onClose}>
-      <div
-        className="w-full max-w-sm rounded-2xl border border-border/60 bg-card p-6 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h3 className="mb-1 text-base font-semibold text-foreground">
-          {t(TKEY.entryBannerTitle).replace(/^🐝\s*/, '')}
-        </h3>
-        <p className="mb-5 text-xs text-muted-foreground">{t(TKEY.entryBannerSubtitle)}</p>
-
-        {phase === 'loading' ? (
-          <div className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground">
-            <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
-              <circle cx="12" cy="12" r="9" strokeOpacity="0.3" />
-              <path d="M21 12a9 9 0 0 0-9-9" />
-            </svg>
-            {t(TKEY.entryBannerLoading)}
+    <dialog
+      ref={modal}
+      aria-label={t('annualReport.story.title')}
+      onCancel={onClose}
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !player) onClose()
+      }}
+      className={
+        'm-auto border-0 p-0 shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-sm ' +
+        (player
+          ? 'h-dvh max-h-none w-screen max-w-none bg-[#02050c] text-white'
+          : 'w-[calc(100%-2rem)] max-w-sm rounded-2xl bg-card text-foreground')
+      }
+    >
+      {player ? (
+        <div className="flex h-full flex-col">
+          <div className="flex items-center justify-between px-4 text-sm">
+            <span>
+              {t('annualReport.story.title')} · {player.year}
+            </span>
+            <button type="button" onClick={onClose} className="min-h-11 rounded-lg px-3 hover:bg-white/10">
+              {t('common.close')}
+            </button>
           </div>
-        ) : yearOptions === null ? (
-          <div className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground">
-            <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
-              <circle cx="12" cy="12" r="9" strokeOpacity="0.3" />
-              <path d="M21 12a9 9 0 0 0-9-9" />
-            </svg>
-          </div>
-        ) : (
-          <>
-            <div className="grid max-h-60 grid-cols-3 gap-2 overflow-y-auto pr-1">
-              {yearOptions.map((year, idx) => (
-                <button
-                  key={year}
-                  type="button"
-                  onClick={() => handlePick(year)}
-                  className={`rounded-xl border px-3 py-3 text-center transition ${
-                    idx === 0
-                      ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/20'
-                      : 'border-border/60 text-foreground hover:border-primary/30 hover:bg-primary/10'
-                  }`}
-                >
-                  <div className="text-base font-bold tabular-nums">{year}</div>
-                </button>
-              ))}
-            </div>
-            {error && (
-              <p className="mt-4 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                {error}
+          <iframe
+            ref={frame}
+            title={t('annualReport.story.title')}
+            className="min-h-0 w-full flex-1 border-0"
+            sandbox="allow-scripts allow-downloads"
+            allowFullScreen
+            referrerPolicy="no-referrer"
+            srcDoc={player.html}
+          />
+        </div>
+      ) : (
+        <div className="p-5">
+          <h3 className="mb-1 text-base font-semibold">
+            {direct ? t('annualReport.story.title') : t(TKEY.entryBannerTitle).replace(/^🐝\s*/, '')}
+          </h3>
+          {!direct && (
+            <>
+              <div className="my-4 grid grid-cols-2 gap-1 rounded-xl bg-muted p-1">
+                {[false, true].map((mode) => (
+                  <button
+                    key={String(mode)}
+                    type="button"
+                    aria-pressed={mode === immersive}
+                    disabled={loading}
+                    onClick={() => {
+                      setImmersive(mode)
+                      setError(null)
+                      setFailedYear(null)
+                    }}
+                    className={
+                      mode === immersive
+                        ? 'rounded-lg bg-card px-2 py-2 text-sm font-semibold shadow-sm'
+                        : 'rounded-lg px-2 py-2 text-sm text-muted-foreground'
+                    }
+                  >
+                    {t(mode ? 'annualReport.story.title' : 'annualReport.story.classic')}
+                  </button>
+                ))}
+              </div>
+              <p className="mb-5 text-xs text-muted-foreground">
+                {t(immersive ? 'annualReport.story.hint' : TKEY.entryBannerSubtitle)}
               </p>
-            )}
-            <div className="mt-5 flex justify-end">
+            </>
+          )}
+          {loading || (!direct && !firstDate) ? (
+            <p role="status" className="py-6 text-center text-sm text-muted-foreground">
+              {t(immersive ? 'annualReport.inviteWait' : TKEY.entryBannerLoading)}
+            </p>
+          ) : (
+            !direct && (
+              <div className="grid max-h-60 grid-cols-3 gap-2 overflow-y-auto pr-1">
+                {yearOptions.map((year, idx) => (
+                  <button
+                    key={year}
+                    type="button"
+                    onClick={() => handlePick(year)}
+                    className={
+                      'rounded-xl border px-3 py-3 text-center font-bold tabular-nums transition ' +
+                      (idx === 0
+                        ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/20'
+                        : 'border-border/60 text-foreground hover:border-primary/30 hover:bg-primary/10')
+                    }
+                  >
+                    {year}
+                  </button>
+                ))}
+              </div>
+            )
+          )}
+          {error && (
+            <p role="alert" className="mt-4 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          {!direct && enabled !== null && (
+            <label className="mt-4 flex min-h-11 items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                role="switch"
+                checked={enabled}
+                onChange={(e) => onToggle(e.target.checked)}
+              />
+              {t('annualReport.inviteSetting')}
+            </label>
+          )}
+          <div className="mt-3 flex justify-end gap-2">
+            {failedYear !== null && (
               <button
                 type="button"
-                onClick={onClose}
-                className="rounded-lg px-4 py-2 text-xs text-muted-foreground hover:bg-muted"
+                className="min-h-11 px-3 text-sm font-semibold text-primary"
+                onClick={() => handlePick(failedYear)}
               >
-                {t('dialog.cancel')}
+                {t('annualReport.inviteRetry')}
               </button>
-            </div>
-          </>
-        )}
-      </div>
-    </div>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-11 rounded-lg px-4 text-sm text-muted-foreground hover:bg-muted"
+            >
+              {t(direct ? 'annualReport.inviteReturn' : 'dialog.cancel')}
+            </button>
+          </div>
+        </div>
+      )}
+    </dialog>
   )
 }
