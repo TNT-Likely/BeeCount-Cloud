@@ -1917,6 +1917,10 @@ const zhCN = {
   'annualReport.entry.title': '🐝 你的年度记账报告',
   'annualReport.entry.subtitle': '12 屏沉浸式回顾,这一年的数字与故事',
   'annualReport.entry.cta': '开始回顾',
+  'annualReport.story.title': '一笔一光年',
+  'annualReport.story.classic': '经典版',
+  'annualReport.story.hint': '选择年份，进入 3D 年度旅程。金额默认隐藏。',
+  'annualReport.story.empty': '这一年还没有可统计的收支，请选择其他年份。',
   'annualReport.entry.loading': '正在准备你的年度数据...',
   'annualReport.entry.error': '报告加载失败,稍后再试。',
 

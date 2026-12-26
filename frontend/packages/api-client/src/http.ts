@@ -160,11 +160,12 @@ async function authedFetch(makeRequest: FetchMaker, token: string): Promise<Resp
   }
 }
 
-export async function authedGet<T>(path: string, token: string): Promise<T> {
+export async function authedGet<T>(path: string, token: string, signal?: AbortSignal): Promise<T> {
   const res = await authedFetch(
     (tok) =>
       fetch(`${API_BASE}${path}`, {
         headers: authHeaders(tok),
+        signal,
         // 数据是事件日志 + 最新快照驱动的，任何缓存命中都会让 refresh-after-write
         // 看到上一份数据。显式拒绝，避免浏览器/中间 CDN 给同路径返回旧响应。
         cache: 'no-store'

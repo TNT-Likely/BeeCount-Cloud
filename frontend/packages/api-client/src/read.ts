@@ -277,9 +277,26 @@ export async function fetchSharedResources(
   )
 }
 
+export interface AnnualStory {
+  schema: 1
+  source: 'web'
+  year: number
+  entries: number
+  days: readonly number[]
+  locale?: string
+}
+
+export function fetchAnnualStory(token: string, ledgerId: string, year: number, signal: AbortSignal) {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const query = new URLSearchParams({ year: String(year), zone })
+  return authedGet<AnnualStory | null>(
+    `/read/ledgers/${encodeURIComponent(ledgerId)}/annual-story?${query}`, token, signal,
+  )
+}
+
 export async function fetchWorkspaceLedgerCounts(
   token: string,
-  options?: { ledgerId?: string; userId?: string }
+  options?: { ledgerId?: string; userId?: string; signal?: AbortSignal }
 ): Promise<WorkspaceLedgerCounts> {
   const query = new URLSearchParams()
   if (options?.ledgerId) query.set('ledger_id', options.ledgerId)
@@ -287,7 +304,7 @@ export async function fetchWorkspaceLedgerCounts(
   const suffix = query.toString() ? `?${query.toString()}` : ''
   return authedGet<WorkspaceLedgerCounts>(
     `/read/workspace/ledger-counts${suffix}`,
-    token
+    token, options?.signal
   )
 }
 

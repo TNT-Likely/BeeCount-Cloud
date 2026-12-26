@@ -1876,6 +1876,10 @@ const en = {
   'annualReport.entry.title': '🐝 Your Year in Numbers',
   'annualReport.entry.subtitle': '12 immersive screens — the year in stories and data',
   'annualReport.entry.cta': 'Begin',
+  'annualReport.story.title': '3D story',
+  'annualReport.story.classic': 'Classic',
+  'annualReport.story.hint': 'Choose a year to explore in 3D. Amounts are hidden by default.',
+  'annualReport.story.empty': 'No eligible income or expenses for this year. Try another year.',
   'annualReport.entry.loading': 'Preparing your year...',
   'annualReport.entry.error': 'Failed to load report. Try again later.',
 

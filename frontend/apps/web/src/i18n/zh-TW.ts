@@ -1831,6 +1831,10 @@ const zhTW = {
   'annualReport.entry.title': '🐝 你的年度記帳報告',
   'annualReport.entry.subtitle': '12 屏沉浸式回顧,這一年的數字與故事',
   'annualReport.entry.cta': '開始回顧',
+  'annualReport.story.title': '一筆一光年',
+  'annualReport.story.classic': '經典版',
+  'annualReport.story.hint': '選擇年份，開啟 3D 年度旅程。金額預設隱藏。',
+  'annualReport.story.empty': '這一年還沒有可統計的收支，請選擇其他年份。',
   'annualReport.entry.loading': '正在準備你的年度資料...',
   'annualReport.entry.error': '報告載入失敗,稍後再試。',
 
