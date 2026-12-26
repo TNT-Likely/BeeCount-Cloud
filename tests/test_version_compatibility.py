@@ -169,11 +169,11 @@ def test_min_recommended_are_hardcoded_and_ignore_pinned_env(monkeypatch) -> Non
             monkeypatch.setenv("RECOMMENDED_APP_VERSION", rec_pinned)
             version_mod._reassign_versions()  # 模拟带钉值 env 的进程启动
             assert version_mod.MIN_APP_VERSION == "4.0.0"
-            assert version_mod.RECOMMENDED_APP_VERSION == "4.2.0"
+            assert version_mod.RECOMMENDED_APP_VERSION == "4.3.0"
 
             body = client.get("/api/v1/version").json()
             assert body["min_app_version"] == "4.0.0"
-            assert body["recommended_app_version"] == "4.2.0"
+            assert body["recommended_app_version"] == "4.3.0"
     finally:
         app.dependency_overrides.clear()
 
@@ -204,7 +204,7 @@ def test_public_version_reports_baked_file_over_pinned_old_env(monkeypatch) -> N
             body = after.json()
             assert body["version"] == "1.11.0"
             assert body["min_app_version"] == "4.0.0"
-            assert body["recommended_app_version"] == "4.2.0"
+            assert body["recommended_app_version"] == "4.3.0"
         finally:
             monkeypatch.undo()
             version_mod._reassign_versions()
@@ -215,13 +215,13 @@ def test_public_version_reports_baked_file_over_pinned_old_env(monkeypatch) -> N
 def test_public_version_exposes_app_compatibility_policy(monkeypatch) -> None:
     client, _ = _make_client()
     try:
-        monkeypatch.setattr(version_mod, "__version__", "1.12.0")
+        monkeypatch.setattr(version_mod, "__version__", "1.13.0")
         res = client.get("/api/v1/version")
         assert res.status_code == 200
         body = res.json()
-        assert body["version"] == "1.12.0"
+        assert body["version"] == "1.13.0"
         assert body["min_app_version"] == "4.0.0"
-        assert body["recommended_app_version"] == "4.2.0"
+        assert body["recommended_app_version"] == "4.3.0"
         assert "recurring_rules_v1" in body["capabilities"]
     finally:
         app.dependency_overrides.clear()
@@ -276,9 +276,9 @@ def test_sync_refreshes_device_app_version_from_header() -> None:
 def test_sync_rejects_app_below_min_version_with_426(monkeypatch) -> None:
     client, testing_session = _make_client()
     try:
-        monkeypatch.setattr(version_mod, "__version__", "1.12.0")
+        monkeypatch.setattr(version_mod, "__version__", "1.13.0")
         monkeypatch.setattr(version_mod, "MIN_APP_VERSION", "4.1.0")
-        monkeypatch.setattr(version_mod, "RECOMMENDED_APP_VERSION", "4.2.0")
+        monkeypatch.setattr(version_mod, "RECOMMENDED_APP_VERSION", "4.3.0")
 
         old_mobile = _register_device(client, "old-app@example.com", app_version="4.0.1")
         token = old_mobile["access_token"]
@@ -298,8 +298,8 @@ def test_sync_rejects_app_below_min_version_with_426(monkeypatch) -> None:
         assert body["error"]["code"] == "APP_UPGRADE_REQUIRED"
         assert body["code"] == "app_upgrade_required"
         assert body["min_app_version"] == "4.1.0"
-        assert body["recommended_app_version"] == "4.2.0"
-        assert body["server_version"] == "1.12.0"
+        assert body["recommended_app_version"] == "4.3.0"
+        assert body["server_version"] == "1.13.0"
         assert body["client_app_version"] == "4.0.1"
 
         # 2. Even without header, stored mobile device.app_version below min -> 426.
@@ -346,7 +346,7 @@ def test_sync_rejects_app_below_min_version_with_426(monkeypatch) -> None:
             "web-user@example.com",
             platform="web",
             client_type="web",
-            app_version="1.12.0",
+            app_version="1.13.0",
         )
         web_pull = client.get(
             "/api/v1/sync/pull",
