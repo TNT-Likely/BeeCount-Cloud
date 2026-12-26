@@ -283,6 +283,8 @@ export interface AnnualStory {
   year: number
   entries: number
   days: readonly number[]
+  invited?: boolean
+  fullYear?: boolean
   locale?: string
 }
 

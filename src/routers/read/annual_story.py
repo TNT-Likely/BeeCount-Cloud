@@ -23,6 +23,7 @@ def annual_story(
     response: Response,
     year: int = Query(ge=1901, le=9997),
     zone: str = Query(min_length=1, max_length=80),
+    preview: bool = False,
     _scopes: set[str] = Depends(_READ_SCOPE_DEP),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -38,10 +39,33 @@ def annual_story(
 
     now = datetime.now(timezone.utc)
     try:
-        start, _, _, cutoff, _ = bounds(year, ledger.month_start_day, tz, now)
+        previous, _, start, cutoff, stop = bounds(year, ledger.month_start_day, tz, now)
+        if preview and cutoff < stop:
+            return None
+        tx = ReadTxProjection
+        criteria = (
+            tx.ledger_id == ledger.id,
+            tx.exclude_from_stats.is_(False),
+            tx.tx_type.in_(("income", "expense")),
+            tx.happened_at >= (start if preview else previous).astimezone(timezone.utc),
+            tx.happened_at < cutoff.astimezone(timezone.utc),
+        )
+        if preview:
+            # A narrow timestamp scan keeps amounts, categories and notes out
+            # of the invitation and handles DST in the selected time zone.
+            days = set()
+            entries = 0
+            for stamp in db.scalars(
+                select(tx.happened_at).where(*criteria).execution_options(yield_per=500)
+            ):
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+                days.add(stamp.astimezone(tz).date())
+                entries += 1
+            return {"active": len(days), "entries": entries} if entries else None
+
         # Shared ledgers use the owner's category hierarchy, never the viewer's.
         tree = load_owner_hierarchies(db, [ledger.user_id])[ledger.user_id]
-        tx = ReadTxProjection
         query = (
             select(
                 tx.tx_type,
@@ -53,13 +77,7 @@ def annual_story(
                 tx.category_name,
                 tx.category_kind,
             )
-            .where(
-                tx.ledger_id == ledger.id,
-                tx.exclude_from_stats.is_(False),
-                tx.tx_type.in_(("income", "expense")),
-                tx.happened_at >= start.astimezone(timezone.utc),
-                tx.happened_at < cutoff.astimezone(timezone.utc),
-            )
+            .where(*criteria)
             .execution_options(yield_per=500)
         )
 

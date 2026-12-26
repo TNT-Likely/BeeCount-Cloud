@@ -82,6 +82,10 @@ def test_scope_bounds_and_privacy(story_client):
     assert res.status_code == 200 and "no-store" in res.headers["cache-control"]
     assert "PRIVATE_" not in res.text
     data = res.json()
+    assert client.get(URL, params={**PARAMS, "preview": True}, headers=headers).json() == {
+        "entries": 2,
+        "active": 2,
+    }
     assert data["firstDay"] == 10 and data["entries"] == 2 and data["active"] == 2
     assert len(data["days"]) == 366 and data["days"][0] == data["days"][-1] == 1
     assert data["totals"] == ["105", "105"] and data["previous"] == ["105", "0"]
@@ -125,3 +129,98 @@ def test_pinned_aggregate():
         sha256(source.read_bytes()).hexdigest()
         == "b75bb7a3d7a3d7287504e4cd20f5ff2799fd2168be44dbe57567dd3c16e76163"
     )
+
+
+def test_reminders_cross_client_and_private_preview(story_client):
+    client, _, app_headers, web_headers = story_client
+    params = {**PARAMS, "preview": True}
+    assert client.get(URL, params=params, headers=web_headers).json() is None
+    for i, kind in enumerate(["expense", "income", "transfer", "expense"]):
+        sid = f"demo-{i}"
+        _push(
+            client,
+            app_headers,
+            "year-test",
+            "transaction",
+            sid,
+            {
+                "syncId": sid,
+                "type": kind,
+                "amount": 7.21,
+                "categoryName": "PRIVATE",
+                "excludeFromStats": i == 3,
+                "happenedAt": f"2024-02-01T0{i}:00:00Z",
+            },
+        )
+    assert client.get(URL, params=params, headers=web_headers).json() == {"active": 1, "entries": 2}
+    route = "/api/v1/profile/annual-reminder"
+
+    def send(headers, action, year=2024):
+        r = client.post(route, headers=headers, json={"year": year, "action": action})
+        assert r.status_code == 200, r.text
+        assert "no-store" in r.headers["cache-control"]
+        return r.json()
+
+    assert client.post(route, json={"action": "claim", "year": 2024}).status_code in (401, 403)
+    assert send(app_headers, "claim")["granted"]
+    assert not send(web_headers, "claim")["granted"]
+    assert send(web_headers, "status")["shownAt"] > 0
+    assert send(web_headers, "mute")["muted"]
+    assert not send(app_headers, "claim", 2025)["granted"]
+    restored = send(app_headers, "undo")
+    assert not restored["muted"] and restored["hiddenYear"] == 0
+    send(web_headers, "mute")
+    assert send(app_headers, "enable")["hiddenYear"] == 2024
+    assert not send(web_headers, "claim")["granted"]
+    assert send(web_headers, "claim", 2025)["granted"]
+    assert send(app_headers, "view", 2026)["viewedYear"] == 2026
+    assert send(web_headers, "view", 2024)["viewedYear"] == 2026
+    assert not send(web_headers, "claim", 2026)["granted"]
+    assert send(web_headers, "hide", 2027)["hiddenYear"] == 2027
+    assert not send(app_headers, "claim", 2027)["granted"]
+    _, other = _two_tokens(client, "new-annual@example.org")
+    assert send({"Authorization": f"Bearer {other}"}, "claim")["granted"]
+
+
+def test_simultaneous_app_web_claims(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from src.database import Base, get_db
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'concurrent.sqlite'}")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(engine)
+
+    def session():
+        with factory() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = session
+    try:
+        client = TestClient(app)
+        mobile, web = _two_tokens(client, "parallel@example.org")
+        gate = Barrier(3, timeout=5)
+
+        def claim(token):
+            gate.wait()
+            r = client.post(
+                "/api/v1/profile/annual-reminder",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"year": 2025, "action": "claim"},
+            )
+            assert r.status_code == 200
+            return r.json()
+
+        with ThreadPoolExecutor(3) as pool:
+            results = list(pool.map(claim, [mobile, web, web]))
+        assert sum(r["granted"] for r in results) == 1
+        assert len({r["shownAt"] for r in results}) == 1
+    finally:
+        app.dependency_overrides.clear()
+        client.close()
+        engine.dispose()

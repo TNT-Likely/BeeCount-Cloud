@@ -18,6 +18,7 @@ import {
 } from '@beecount/ui'
 import { NAV_GROUPS, type AppSection } from '@beecount/web-features'
 
+import { AnnualHost } from '../annual-story/AnnualHost'
 import { AvatarDropdown } from '../components/AvatarDropdown'
 import { NotificationCenter } from '../components/NotificationCenter'
 import { useAuth } from '../context/AuthContext'
@@ -26,11 +27,6 @@ import { useAuth } from '../context/AuthContext'
 // 打开时才需要,懒加载省 ~150KB(framer-motion / cmdk / 年度报告整包)
 const CommandPalette = lazy(() =>
   import('../components/CommandPalette').then((m) => ({ default: m.CommandPalette })),
-)
-const AnnualReportLauncher = lazy(() =>
-  import('../components/dashboard/AnnualReportEntry').then((m) => ({
-    default: m.AnnualReportLauncher,
-  })),
 )
 import { useLedgers } from '../context/LedgersContext'
 import { parseRoute, routePath } from '../state/router'
@@ -55,8 +51,8 @@ export function AppHeader({ onOpenLogs, onOpenAbout }: Props) {
   const t = useT()
   const navigate = useNavigate()
   const location = useLocation()
-  const { profileMe, isAdmin, logout } = useAuth()
-  const { ledgers, activeLedgerId, setActiveLedgerId } = useLedgers()
+  const { profileMe, isAdmin, logout, sessionUserId } = useAuth()
+  const { ledgers, activeLedgerId, setActiveLedgerId, currentLedger } = useLedgers()
   const [annualReportOpen, setAnnualReportOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
 
@@ -352,16 +348,15 @@ export function AppHeader({ onOpenLogs, onOpenAbout }: Props) {
           )}
         </div>
       </header>
-      {/* 只在 open 时挂载 — 既保证 lazy chunk 不在首屏拉,又让组件内部
-          useEffect/state 跟弹窗生命周期严格绑定,关闭时彻底卸载 */}
-      {annualReportOpen ? (
-        <Suspense fallback={null}>
-          <AnnualReportLauncher
-            open={annualReportOpen}
-            onClose={() => setAnnualReportOpen(false)}
-          />
-        </Suspense>
-      ) : null}
+      {currentLedger && (profileMe || annualReportOpen) && (
+        <AnnualHost
+          key={sessionUserId}
+          manual={annualReportOpen}
+          close={() => setAnnualReportOpen(false)}
+          onHome={currentSection === 'overview'}
+          eligible={!!profileMe && !paletteOpen && !location.search && !location.hash}
+        />
+      )}
       {paletteOpen ? (
         <Suspense fallback={null}>
           <CommandPalette

@@ -179,12 +179,14 @@ export async function authedPost<T>(
   path: string,
   token: string,
   body: unknown,
-  idempotencyKey?: string
+  idempotencyKey?: string,
+  signal?: AbortSignal
 ): Promise<T> {
   const res = await authedFetch(
     (tok) =>
       fetch(`${API_BASE}${path}`, {
         method: 'POST',
+        signal,
         headers: {
           ...authHeaders(tok, idempotencyKey),
           'Content-Type': 'application/json'
