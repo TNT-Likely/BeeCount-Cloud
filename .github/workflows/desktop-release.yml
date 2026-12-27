@@ -1,0 +1,134 @@
+name: desktop-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      desktop_version:
+        description: "BeeCount Desktop SemVer"
+        required: true
+        default: "1.0.0"
+      publish:
+        description: "Create a GitHub Release when the workflow is run from a tag"
+        required: false
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "desktop-v*"
+
+permissions:
+  contents: write
+
+env:
+  DESKTOP_VERSION: ${{ inputs.desktop_version || github.ref_name }}
+
+jobs:
+  build:
+    name: Build ${{ matrix.os }} ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            arch: arm64
+            tauri_target: aarch64-apple-darwin
+          - os: macos-13
+            arch: x64
+            tauri_target: x86_64-apple-darwin
+          - os: windows-latest
+            arch: x64
+            tauri_target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.tauri_target }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Enable pnpm
+        run: corepack enable
+
+      - name: Build local Web UI
+        working-directory: frontend
+        env:
+          VITE_APP_VERSION: ${{ env.DESKTOP_VERSION }}
+          VITE_API_BASE_URL: /api/v1
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Install Cloud and sidecar dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Build Python sidecar
+        shell: bash
+        run: |
+          python desktop/scripts/build_sidecar.py --clean \
+            --distpath "$RUNNER_TEMP/beecount-sidecar-dist" \
+            --workpath "$RUNNER_TEMP/beecount-sidecar-build"
+
+      - name: Stage Desktop bundle resources
+        shell: bash
+        env:
+          BECOUNT_DESKTOP_VERSION: ${{ env.DESKTOP_VERSION }}
+          BECOUNT_BUNDLED_CLOUD_VERSION: ${{ env.DESKTOP_VERSION }}
+          BECOUNT_DESKTOP_TARGET: ${{ matrix.tauri_target }}
+        run: |
+          python desktop/scripts/stage_bundle.py --clean \
+            --web-dist frontend/apps/web/dist \
+            --sidecar-dist "$RUNNER_TEMP/beecount-sidecar-dist/beecount-cloud-sidecar" \
+            --output desktop/bundle
+          SIDECAR_EXECUTABLE="$(find desktop/bundle/sidecar -maxdepth 1 -type f -name 'beecount-cloud-sidecar*' | head -n 1)"
+          python desktop/scripts/prepare_tauri_bundle.py \
+            --sidecar "$SIDECAR_EXECUTABLE" \
+            --target-triple "${{ matrix.tauri_target }}" \
+            --output desktop/src-tauri/tauri.release.conf.json
+          python desktop/scripts/verify_bundle.py desktop/bundle --require-sidecar
+          python desktop/scripts/generate_checksums.py desktop/bundle
+
+      - name: Build Tauri bundle
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          pnpm --dir frontend dlx @tauri-apps/cli@2 build \
+            --target "${{ matrix.tauri_target }}" \
+            --config desktop/src-tauri/tauri.release.conf.json
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: beecount-desktop-${{ matrix.arch }}-${{ matrix.os }}
+          path: |
+            desktop/src-tauri/target/${{ matrix.tauri_target }}/release/bundle/**
+            desktop/bundle/SHA256SUMS
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+      - name: Create Desktop GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: BeeCount Desktop ${{ github.ref_name }}
+          generate_release_notes: true
+          files: release-assets/**/*
