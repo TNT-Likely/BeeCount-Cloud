@@ -16,6 +16,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--sidecar", type=Path, required=True)
     parser.add_argument("--target-triple", required=True)
+    parser.add_argument("--desktop-version")
     args = parser.parse_args(argv)
     config_path = args.config.expanduser().resolve()
     output_path = args.output.expanduser().resolve()
@@ -23,6 +24,8 @@ def main(argv: list[str] | None = None) -> int:
     if not sidecar.is_file():
         raise FileNotFoundError(sidecar)
     config = json.loads(config_path.read_text(encoding="utf-8"))
+    if args.desktop_version:
+        config["version"] = args.desktop_version
     bundle = config.setdefault("bundle", {})
     target_suffix = ".exe" if os.name == "nt" or sidecar.suffix.lower() == ".exe" else ""
     target_name = f"beecount-cloud-sidecar-{args.target_triple}{target_suffix}"
