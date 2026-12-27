@@ -1,0 +1,5 @@
+# R1 uses the same runtime dependency set as BeeCount Cloud. The final build
+# pipeline can replace this with a generated, platform-specific lockfile after
+# dependency trimming and PyInstaller analysis.
+-r ../../requirements.txt
+pyinstaller>=6.10

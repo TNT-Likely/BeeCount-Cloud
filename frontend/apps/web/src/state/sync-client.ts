@@ -1,4 +1,4 @@
-import { API_BASE } from '@beecount/api-client'
+import { API_BASE, desktopStorageKey } from '@beecount/api-client'
 
 const POLL_INTERVAL_MS = 30_000
 
@@ -20,7 +20,7 @@ export interface SyncPullResponse {
 }
 
 function cursorKey(userId: string): string {
-  return `beecount.sync.cursor.${userId}`
+  return desktopStorageKey(`sync_cursor.${userId}`, API_BASE)
 }
 
 export function loadCursor(userId: string): number {

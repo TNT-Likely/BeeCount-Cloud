@@ -3,6 +3,8 @@ import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 
 import {
   ApiError,
+  API_BASE,
+  desktopStorageKey,
   fetchAdminUsers,
   fetchProfileMe,
   fetchReadLedgers,
@@ -66,7 +68,7 @@ export function AppShell({ token, onLogout }: Props) {
   const sessionUserId = useMemo(() => jwtUserId(token), [token])
 
   const activeLedgerStorageKey = useMemo(
-    () => `beecount.active-ledger.${sessionUserId || 'anon'}`,
+    () => desktopStorageKey(`active-ledger.${sessionUserId || 'anon'}`, API_BASE),
     [sessionUserId]
   )
   const [activeLedgerId, setActiveLedgerIdRaw] = useState<string>(() => {

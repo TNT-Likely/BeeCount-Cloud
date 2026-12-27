@@ -9,7 +9,13 @@
 失败用 200 + body.success=false + error_code 模式 — 测试是诊断工具不是异常
 路径,前端按 enum 出 i18n 友好提示,而不是抛 ApiError。
 """
+
 from __future__ import annotations
+
+# This module defines a FastAPI route named ``test_provider``. Pytest discovers
+# it by filename and mistakes the route for a test function unless collection
+# is explicitly disabled.
+__test__ = False
 
 import logging
 import time
@@ -18,7 +24,7 @@ from typing import Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from ...config import get_settings
 from ...deps import get_current_user

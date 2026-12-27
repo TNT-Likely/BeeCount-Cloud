@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom'
 
-import { API_BASE, clearStoredSession, configureHttp, getStoredUserId, refreshAuth } from '@beecount/api-client'
+import { API_BASE, clearStoredSession, configureHttp, desktopStorageKey, getStoredUserId, refreshAuth } from '@beecount/api-client'
 import { useT } from '@beecount/ui'
 
 import { AppShell } from './app/AppShell'
@@ -82,7 +82,7 @@ function RouteFallback() {
 }
 
 const LEGACY_TOKEN_KEY = 'beecount.token'
-const TOKEN_KEY = `beecount.token.${API_BASE}`
+const tokenKey = () => desktopStorageKey('token', API_BASE)
 
 /**
  * 清掉 per-user 作用域的 localStorage 键 —— 仅限承载"账户数据缓存/选择"
@@ -92,7 +92,7 @@ const TOKEN_KEY = `beecount.token.${API_BASE}`
 function clearUserScopedStorage(userId: string): void {
   if (typeof window === 'undefined' || !userId) return
   try {
-    window.localStorage.removeItem(`beecount.active-ledger.${userId}`)
+    window.localStorage.removeItem(desktopStorageKey(`active-ledger.${userId}`, API_BASE))
     const prefix = `beecount:web:txFilter:v1:${userId}:`
     const doomed: string[] = []
     for (let i = 0; i < window.localStorage.length; i += 1) {
@@ -122,17 +122,17 @@ export function App() {
 function AppRoutes() {
   const navigate = useNavigate()
   const [token, setToken] = useState<string>(() => {
-    const scoped = localStorage.getItem(TOKEN_KEY)
+    const scoped = localStorage.getItem(tokenKey())
     if (scoped) return scoped
     return localStorage.getItem(LEGACY_TOKEN_KEY) || ''
   })
 
   useEffect(() => {
     if (token) {
-      localStorage.setItem(TOKEN_KEY, token)
+      localStorage.setItem(tokenKey(), token)
       localStorage.removeItem(LEGACY_TOKEN_KEY)
     } else {
-      localStorage.removeItem(TOKEN_KEY)
+      localStorage.removeItem(tokenKey())
       localStorage.removeItem(LEGACY_TOKEN_KEY)
     }
   }, [token])
@@ -181,6 +181,11 @@ function AppRoutes() {
           ) : (
             <LoginPage
               onLoggedIn={(nextToken) => {
+                void fetch('/desktop/bootstrap/complete', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({})
+                }).catch(() => undefined)
                 setToken(nextToken)
                 navigate('/app/overview', { replace: true })
               }}
