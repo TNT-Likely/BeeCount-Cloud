@@ -222,10 +222,13 @@ def test_alembic_0029_upgrade_downgrade(monkeypatch, tmp_path):
     cfg.set_main_option("sqlalchemy.url", db_url)
 
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0029_account_exclude_from_total"]
+    assert script.get_heads() == ["0030_annual_reminders"]
     rev_0029 = script.get_revision("0029_account_exclude_from_total")
     assert rev_0029 is not None
     assert rev_0029.down_revision == "0028_account_billing_day_rule"
+    rev_0030 = script.get_revision("0030_annual_reminders")
+    assert rev_0030 is not None
+    assert rev_0030.down_revision == "0029_account_exclude_from_total"
 
     # 1) 升到 0028，插入一条既有用户与账户行
     alembic_command.upgrade(cfg, "0028_account_billing_day_rule")
