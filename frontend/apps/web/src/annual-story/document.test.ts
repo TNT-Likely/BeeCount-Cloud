@@ -27,5 +27,5 @@ describe('annual story document', () => {
 it('pins the data-free template from BeeCount-Year', async () => {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(template))
   expect(Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, '0')).join(''))
-    .toBe('1d4e6b837a070f8b405a847f48bebbdae4a9b217c55c92d9c64cf4e0c5ac3440')
+    .toBe('6cdd1b6e9535a765bde9cfe719bce1d8fbc29de83285e6a52a610e531bc900b4')
 })

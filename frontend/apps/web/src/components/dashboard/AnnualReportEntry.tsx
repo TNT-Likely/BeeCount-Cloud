@@ -164,7 +164,7 @@ export function AnnualReportLauncher({
 
   // A sandboxed iframe has an opaque origin. Accept only the current player window.
   useLayoutEffect(() => {
-    if (!player) return
+    if (!player || !loading) return
     const timeout = setTimeout(() => fail(player.year), 15000)
     const ready = (event: MessageEvent) => {
       if (
@@ -183,10 +183,11 @@ export function AnnualReportLauncher({
       clearTimeout(timeout)
       window.removeEventListener('message', ready)
     }
-  }, [player, fail])
+  }, [player, loading, fail])
 
   if (data) return <AnnualReportPage data={data} onClose={onClose} />
   const direct = invitedYear !== null
+  const showStage = player !== null || (immersive && loading)
   return (
     <dialog
       ref={modal}
@@ -197,30 +198,42 @@ export function AnnualReportLauncher({
       }}
       className={
         'm-auto border-0 p-0 shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-sm ' +
-        (player
+        (showStage
           ? 'h-dvh max-h-none w-screen max-w-none bg-[#02050c] text-white'
           : 'w-[calc(100%-2rem)] max-w-sm rounded-2xl bg-card text-foreground')
       }
     >
-      {player ? (
+      {showStage ? (
         <div className="flex h-full flex-col">
           <div className="flex items-center justify-between px-4 text-sm">
             <span>
-              {t('annualReport.story.title')} · {player.year}
+              {t('annualReport.story.title')}
+              {player && ' · ' + player.year}
             </span>
             <button type="button" onClick={onClose} className="min-h-11 rounded-lg px-3 hover:bg-white/10">
               {t('common.close')}
             </button>
           </div>
-          <iframe
-            ref={frame}
-            title={t('annualReport.story.title')}
-            className="min-h-0 w-full flex-1 border-0"
-            sandbox="allow-scripts allow-downloads"
-            allowFullScreen
-            referrerPolicy="no-referrer"
-            srcDoc={player.html}
-          />
+          <div className="relative min-h-0 flex-1">
+            {player && (
+              <iframe
+                ref={frame}
+                title={t('annualReport.story.title')}
+                className="block h-full w-full border-0 bg-[#02050c]"
+                aria-hidden={loading}
+                tabIndex={loading ? -1 : 0}
+                sandbox="allow-scripts allow-downloads"
+                allowFullScreen
+                referrerPolicy="no-referrer"
+                srcDoc={player.html}
+              />
+            )}
+            {loading && (
+              <div role="status" className="absolute inset-0 grid place-items-center bg-[#02050c] text-sm text-white">
+                {t('annualReport.inviteWait')}
+              </div>
+            )}
+          </div>
         </div>
       ) : (
         <div className="p-5">
