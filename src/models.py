@@ -938,3 +938,14 @@ class WebSocketFrame(Base):
     user_id: Mapped[str] = mapped_column(String(36))
     payload: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class AnnualReminder(Base):
+    """Only the latest year is needed. No ledger identifiers or financial data."""
+    __tablename__ = "annual_reminders"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    muted: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    shown_year: Mapped[int] = mapped_column(Integer, server_default="0")
+    shown_at: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    viewed_year: Mapped[int] = mapped_column(Integer, server_default="0")
+    hidden_year: Mapped[int] = mapped_column(Integer, server_default="0")

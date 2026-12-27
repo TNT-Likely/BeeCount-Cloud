@@ -22,8 +22,10 @@ from ..schemas import (
     UserProfilePatchRequest,
 )
 from ..security import SCOPE_APP_WRITE, SCOPE_OPS_WRITE, SCOPE_WEB_READ, SCOPE_WEB_WRITE
+from .annual_reminder import router as annual_reminder_router
 
 router = APIRouter()
+router.include_router(annual_reminder_router)
 settings = get_settings()
 logger = logging.getLogger(__name__)
 
