@@ -20,7 +20,8 @@ pub async fn proxy_websocket(
         .path_and_query()
         .map(|value| value.as_str())
         .unwrap_or("/ws");
-    let remote_url = match state.target.websocket_url(path_and_query) {
+    let target = state.control.snapshot().await;
+    let remote_url = match target.target.websocket_url(path_and_query) {
         Ok(url) => url,
         Err(error) => return bad_gateway(error),
     };

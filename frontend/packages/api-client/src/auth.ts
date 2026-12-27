@@ -1,49 +1,50 @@
 import { API_BASE } from './http'
+import { desktopStorageKey } from './desktop-storage'
 import { extractApiError } from './errors'
 import type { LoginResponse } from './types'
 
-const DEVICE_ID_KEY = `beecount.web.device_id.${API_BASE}`
-const REFRESH_TOKEN_KEY = `beecount.refresh_token.${API_BASE}`
-const USER_ID_KEY = `beecount.user_id.${API_BASE}`
+const deviceIdKey = () => desktopStorageKey('device_id', API_BASE)
+const refreshTokenKey = () => desktopStorageKey('refresh_token', API_BASE)
+const userIdKey = () => desktopStorageKey('user_id', API_BASE)
 
 /** 持久化登录会话。2FA challenge 阶段不持久化(payload.requires_2fa=true)。 */
 export function persistSession(payload: LoginResponse): void {
   if (typeof window === 'undefined') return
   if (payload.requires_2fa) return
   if (payload.device_id) {
-    window.localStorage.setItem(DEVICE_ID_KEY, payload.device_id)
+    window.localStorage.setItem(deviceIdKey(), payload.device_id)
   }
   if (payload.refresh_token) {
-    window.localStorage.setItem(REFRESH_TOKEN_KEY, payload.refresh_token)
+    window.localStorage.setItem(refreshTokenKey(), payload.refresh_token)
   }
   if (payload.user?.id) {
-    window.localStorage.setItem(USER_ID_KEY, payload.user.id)
+    window.localStorage.setItem(userIdKey(), payload.user.id)
   }
 }
 
 export function getStoredDeviceId(): string | null {
   if (typeof window === 'undefined') return null
-  return window.localStorage.getItem(DEVICE_ID_KEY)
+  return window.localStorage.getItem(deviceIdKey())
 }
 
 export function getStoredUserId(): string | null {
   if (typeof window === 'undefined') return null
-  return window.localStorage.getItem(USER_ID_KEY)
+  return window.localStorage.getItem(userIdKey())
 }
 
 export function getStoredRefreshToken(): string | null {
   if (typeof window === 'undefined') return null
-  return window.localStorage.getItem(REFRESH_TOKEN_KEY)
+  return window.localStorage.getItem(refreshTokenKey())
 }
 
 export function clearStoredSession(): void {
   if (typeof window === 'undefined') return
-  window.localStorage.removeItem(REFRESH_TOKEN_KEY)
-  window.localStorage.removeItem(USER_ID_KEY)
+  window.localStorage.removeItem(refreshTokenKey())
+  window.localStorage.removeItem(userIdKey())
   // 顺带清 device_id:同一浏览器切换账户时,保留旧 user 的 device_id 会在
   // 后端跨 user 撞 PK(已有后端兜底自动换新 id,但这里清干净让前端行为更
   // 可预测)。同一 user 重新登录新 id 无伤,server 会建新 device 行。
-  window.localStorage.removeItem(DEVICE_ID_KEY)
+  window.localStorage.removeItem(deviceIdKey())
 }
 
 /** 解析 UA,给 server 一个可读的浏览器 + OS 标识,设备管理页才能区分 web 多端。 */

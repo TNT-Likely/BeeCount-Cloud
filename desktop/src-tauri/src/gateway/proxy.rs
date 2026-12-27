@@ -9,7 +9,8 @@ pub async fn proxy_http(State(state): State<GatewayState>, request: Request<Body
         .path_and_query()
         .map(|value| value.as_str())
         .unwrap_or("/");
-    let target_url = match state.target.http_url(path_and_query) {
+    let target = state.control.snapshot().await;
+    let target_url = match target.target.http_url(path_and_query) {
         Ok(url) => url,
         Err(error) => return bad_gateway(error),
     };

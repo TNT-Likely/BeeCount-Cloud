@@ -1,4 +1,5 @@
 import { extractApiError } from './errors'
+import { desktopStorageKey } from './desktop-storage'
 
 export const API_BASE = (import.meta as any).env?.VITE_API_BASE_URL || '/api/v1'
 
@@ -104,7 +105,7 @@ function currentDeviceId(): string | null {
   if (typeof window === 'undefined') return null
   try {
     // 跟 auth.ts 的 DEVICE_ID_KEY 同名同义,复制避免循环 import
-    return window.localStorage.getItem(`beecount.web.device_id.${API_BASE}`)
+    return window.localStorage.getItem(desktopStorageKey('device_id', API_BASE))
   } catch {
     return null
   }

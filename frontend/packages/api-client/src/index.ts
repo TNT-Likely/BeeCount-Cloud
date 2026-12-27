@@ -19,3 +19,5 @@ export * from './write'
 export * from './webConfig'
 
 export * from './recurring'
+
+export * from './desktop-storage'
