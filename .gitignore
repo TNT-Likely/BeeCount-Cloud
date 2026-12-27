@@ -13,6 +13,10 @@ frontend/apps/web/node_modules/
 frontend/apps/web/dist/
 node_modules/
 **/node_modules/
+
+# BeeCount Desktop build output and Tauri-generated schemas.
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
 /data/
 
 *.log

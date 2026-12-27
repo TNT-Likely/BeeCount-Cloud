@@ -49,6 +49,8 @@
 - sidecar 异常退出可以识别
 - Gateway 可以转发 API 和 WebSocket
 - 安装包体积已记录
+- PyInstaller sidecar 可以独立启动并完成 health check
+- Tauri `cargo build` 通过
 
 ## Iteration 2 Local Cloud MVP
 

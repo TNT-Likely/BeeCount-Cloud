@@ -1,0 +1,32 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "BeeCount Desktop",
+  "version": "0.1.0",
+  "identifier": "com.tntlikely.beecount.desktop",
+  "build": {
+    "frontendDist": "../shell-ui"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "BeeCount Desktop",
+        "width": 1100,
+        "height": 760,
+        "minWidth": 860,
+        "minHeight": 620,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false,
+    "targets": "all",
+    "resources": [
+      "../shell-ui"
+    ]
+  }
+}

@@ -1,0 +1,59 @@
+name: desktop-r1
+
+# R1 技术验证保持手动触发，避免在 Desktop 架构仍在调整时影响 Cloud 的常规 CI。
+on:
+  workflow_dispatch:
+    inputs:
+      rust_check:
+        description: 'Run the macOS Tauri cargo check'
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  python-sidecar:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install Cloud dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Verify R1 layout
+        run: python desktop/scripts/verify_r1_layout.py
+
+      - name: Run sidecar smoke checks
+        run: |
+          python desktop/scripts/smoke_sidecar.py
+          python desktop/scripts/smoke_local_cloud.py
+          python -m pytest -q desktop/tests
+
+      - name: Build macOS arm64 sidecar
+        run: |
+          python desktop/scripts/build_sidecar.py --clean \
+            --distpath "$RUNNER_TEMP/beecount-sidecar-dist" \
+            --workpath "$RUNNER_TEMP/beecount-sidecar-build"
+          du -sh "$RUNNER_TEMP/beecount-sidecar-dist"
+
+      - name: Run packaged sidecar smoke check
+        run: |
+          python desktop/scripts/smoke_packaged_sidecar.py \
+            --binary "$RUNNER_TEMP/beecount-sidecar-dist/beecount-cloud-sidecar/beecount-cloud-sidecar"
+
+  tauri-check:
+    if: ${{ inputs.rust_check }}
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo check
+        run: cargo check --manifest-path desktop/src-tauri/Cargo.toml

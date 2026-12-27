@@ -46,6 +46,8 @@
 - sidecar 重启后数据仍然存在
 - Remote API 和 WebSocket 可以正常工作
 - 已测量安装包大小、启动时间和内存占用
+- PyInstaller sidecar 可以在目标平台启动并通过 health check
+- Tauri Gateway 完成 `cargo build`
 
 ## R2 MVP
 

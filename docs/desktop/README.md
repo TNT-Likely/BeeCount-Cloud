@@ -20,6 +20,7 @@ BeeCount Desktop 是 BeeCount Cloud 的桌面产品入口，支持本地 Cloud �
 - [局域网共享](11-lan-sharing.md)
 - [支持与诊断](12-support-runbook.md)
 - [版本策略与发布关系](VERSIONING_AND_RELEASE.md)
+- [R1 技术验证报告](R1_VALIDATION_REPORT.md)
 - [Roadmap](ROADMAP.md)
 - [迭代计划](ITERATION_PLAN.md)
 - [架构决策记录](DECISIONS.md)
