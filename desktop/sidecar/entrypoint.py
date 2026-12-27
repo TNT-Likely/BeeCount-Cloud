@@ -11,6 +11,8 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -66,6 +68,78 @@ def _runtime_json(paths, *, host: str, port: int) -> dict[str, object]:
     }
 
 
+def _desktop_bootstrap_file(data_dir: Path) -> Path:
+    return data_dir / ".desktop-bootstrap.json"
+
+
+def _database_has_users(database_file: Path) -> bool:
+    """Return whether an existing local instance already has an owner.
+
+    The check deliberately uses Python's stdlib sqlite3 module so it runs before
+    importing the application. Importing ``src.main`` creates its settings and
+    database engine at module import time.
+    """
+
+    if not database_file.is_file():
+        return False
+    import sqlite3
+
+    try:
+        with sqlite3.connect(database_file) as connection:
+            row = connection.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+    except sqlite3.Error:
+        return False
+    return row is not None
+
+
+def _prepare_desktop_bootstrap(paths) -> None:
+    """Prepare one-time local owner credentials for the Desktop setup wizard.
+
+    Docker deployments keep their existing bootstrap behavior. This metadata is
+    only written when the sidecar is launched with ``BECOUNT_DESKTOP_MODE`` and
+    is intentionally stored beside the local database, never in the install
+    directory. A completed instance only keeps a status marker.
+    """
+
+    if os.environ.get("BECOUNT_DESKTOP_MODE") != "local":
+        return
+
+    target = _desktop_bootstrap_file(paths.data_dir)
+    if target.is_file():
+        return
+
+    if _database_has_users(paths.database_file):
+        target.write_text(
+            json.dumps({"status": "complete", "mode": "local"}, ensure_ascii=False, indent=2)
+            + "\n",
+            encoding="utf-8",
+        )
+        return
+
+    email = (os.environ.get("BECOUNT_DESKTOP_OWNER_EMAIL") or "owner@local.beecount").strip().lower()
+    password = os.environ.get("BECOUNT_DESKTOP_OWNER_PASSWORD") or secrets.token_urlsafe(18)
+    os.environ["BOOTSTRAP_ADMIN_EMAIL"] = email
+    os.environ["BOOTSTRAP_ADMIN_PASSWORD"] = password
+    target.write_text(
+        json.dumps(
+            {
+                "status": "pending",
+                "mode": "local",
+                "email": email,
+                "password": password,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    try:
+        target.chmod(0o600)
+    except OSError:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     _configure_logging(args.log_level)
@@ -98,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.skip_migration:
         logging.getLogger(__name__).info("Running Alembic migration for %s", paths.database_file)
         run_migrations(paths, config_path=args.alembic_config)
+
+    _prepare_desktop_bootstrap(paths)
 
     # Import the FastAPI app only after environment setup and migration. The
     # existing module initializes settings and the database at import time.

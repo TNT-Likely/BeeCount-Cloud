@@ -6,8 +6,12 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct BootstrapFile {
+    #[serde(default)]
     email: String,
+    #[serde(default)]
     password: String,
+    #[serde(default)]
+    status: Option<String>,
     #[serde(default)]
     completed: bool,
 }
@@ -52,7 +56,12 @@ fn read_bootstrap() -> anyhow::Result<(PathBuf, BootstrapFile)> {
 #[tauri::command]
 pub fn desktop_bootstrap_credentials() -> Result<Option<BootstrapCredentials>, String> {
     match read_bootstrap() {
-        Ok((_, file)) if !file.completed && !file.email.is_empty() && !file.password.is_empty() => {
+        Ok((_, file))
+            if !file.completed
+                && file.status.as_deref() != Some("complete")
+                && !file.email.is_empty()
+                && !file.password.is_empty() =>
+        {
             Ok(Some(BootstrapCredentials {
                 email: file.email,
                 password: file.password,
@@ -75,6 +84,7 @@ pub fn desktop_bootstrap_credentials() -> Result<Option<BootstrapCredentials>, S
 pub fn desktop_mark_setup_complete() -> Result<(), String> {
     let (path, mut file) = read_bootstrap().map_err(|error| error.to_string())?;
     file.completed = true;
+    file.status = Some("complete".to_string());
     file.password.clear();
     let bytes = serde_json::to_vec_pretty(&file).map_err(|error| error.to_string())?;
     let temp = path.with_extension("tmp");

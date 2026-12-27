@@ -79,6 +79,9 @@ def public_version() -> dict:
         "version": _beecount_cloud_version_mod.__version__,
         "min_app_version": _beecount_cloud_version_mod.MIN_APP_VERSION,
         "recommended_app_version": _beecount_cloud_version_mod.RECOMMENDED_APP_VERSION,
+        "api_contract": _beecount_cloud_version_mod.DESKTOP_API_CONTRACT,
+        "desktop_min_version": _beecount_cloud_version_mod.DESKTOP_MIN_VERSION,
+        "desktop_recommended_version": _beecount_cloud_version_mod.DESKTOP_MIN_VERSION,
         "capabilities": ["transaction_move_v1", "recurring_rules_v1"],
     }
 

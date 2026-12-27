@@ -1,6 +1,6 @@
 # BeeCount Desktop 规划文档
 
-状态为待确认方案。
+状态为已确认方案，实际实现和残余缺口见 R2_R4_VALIDATION_REPORT.md。
 
 BeeCount Desktop 是 BeeCount Cloud 的桌面产品入口，支持本地 Cloud 和远程 Cloud 两种运行模式。
 

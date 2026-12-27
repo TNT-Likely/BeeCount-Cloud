@@ -1,6 +1,6 @@
 # BeeCount Desktop 架构决策记录
 
-状态为待确认方案。
+状态为已确认方案，实际实现和残余缺口见 R2_R4_VALIDATION_REPORT.md。
 
 ## D-001 使用 Tauri 2
 

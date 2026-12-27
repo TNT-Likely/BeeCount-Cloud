@@ -110,6 +110,10 @@ _reassign_versions()
 
 APP_NAME = "BeeCount Cloud"
 APP_VERSION_HEADER = "X-BeeCount-App-Version"
+# Desktop and Cloud are released independently. This contract identifies the
+# compatible HTTP/WebSocket surface instead of coupling the two SemVer streams.
+DESKTOP_API_CONTRACT = "2026-12"
+DESKTOP_MIN_VERSION = "1.0.0"
 
 _SEMVER_RE = re.compile(r"^\s*v?(\d+)\.(\d+)\.(\d+)(?:$|[+\-\s(])", re.IGNORECASE)
 

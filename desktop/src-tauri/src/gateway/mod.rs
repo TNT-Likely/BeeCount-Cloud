@@ -31,8 +31,10 @@ use self::target::GatewayTarget;
 #[derive(Clone, Debug)]
 pub struct GatewayConfig {
     pub static_dir: PathBuf,
+    pub shell_dir: PathBuf,
     pub target_url: String,
     pub instance_store_path: PathBuf,
+    pub data_dir: Option<PathBuf>,
     pub initial_instance: InstanceRecord,
 }
 
@@ -41,6 +43,7 @@ pub(crate) struct GatewayState {
     pub control: GatewayControl,
     pub client: reqwest::Client,
     pub instance_store_path: Arc<PathBuf>,
+    pub data_dir: Option<Arc<PathBuf>>,
 }
 
 #[derive(Clone)]
@@ -92,6 +95,7 @@ struct RuntimeResponse {
     instance_id: String,
     instance_name: String,
     desktop_version: &'static str,
+    bootstrap: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -136,6 +140,13 @@ struct BootstrapResponse {
 struct BootstrapCompletePayload {
     #[serde(default)]
     owner_email: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TargetPayload {
+    mode: InstanceMode,
+    target_url: Option<String>,
+    name: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -260,6 +271,8 @@ impl GatewayHandle {
             .canonicalize()
             .unwrap_or(config.static_dir);
         let index_file = static_dir.join("index.html");
+        let shell_dir = config.shell_dir.canonicalize().unwrap_or(config.shell_dir);
+        let shell_index = shell_dir.join("index.html");
         let instance_store_path = Arc::new(config.instance_store_path);
         let control = GatewayControl {
             snapshot: Arc::new(RwLock::new(GatewaySnapshot {
@@ -272,11 +285,17 @@ impl GatewayHandle {
             control: control.clone(),
             client,
             instance_store_path: instance_store_path.clone(),
+            data_dir: config.data_dir.map(Arc::new),
         };
 
         let app = Router::new()
             .route("/desktop/health", get(health))
             .route("/desktop/runtime", get(runtime))
+            .route(
+                "/desktop/bootstrap",
+                get(bootstrap_status).post(bootstrap_complete),
+            )
+            .route("/desktop/target", post(set_target))
             .route(
                 "/desktop/instances",
                 get(list_instances).post(save_instance),
@@ -286,6 +305,7 @@ impl GatewayHandle {
             .route("/desktop/remote-compatibility", get(remote_compatibility))
             .route("/ws", get(websocket_proxy::proxy_websocket))
             .route("/api/*path", any(proxy::proxy_http))
+            .route_service("/desktop/shell", ServeFile::new(shell_index))
             .fallback_service(ServeDir::new(static_dir).fallback(ServeFile::new(index_file)))
             .with_state(state);
 
@@ -367,6 +387,7 @@ async fn runtime(
         instance_id: snapshot.instance.id,
         instance_name: snapshot.instance.name,
         desktop_version: env!("CARGO_PKG_VERSION"),
+        bootstrap: bootstrap_payload(state.data_dir.as_ref().map(|value| value.as_path())),
     })
     .into_response()
 }
@@ -382,7 +403,8 @@ async fn list_instances(State(state): State<GatewayState>) -> impl IntoResponse 
 async fn bootstrap_status(State(state): State<GatewayState>) -> impl IntoResponse {
     let snapshot = state.control.snapshot().await;
     Json(BootstrapResponse {
-        needs_setup: false,
+        needs_setup: bootstrap_payload(state.data_dir.as_ref().map(|value| value.as_path()))
+            .is_some(),
         active_instance_id: snapshot.instance.id,
         mode: snapshot.instance.mode.as_str().to_string(),
         target_url: snapshot.target.base_url().to_string(),
@@ -390,10 +412,82 @@ async fn bootstrap_status(State(state): State<GatewayState>) -> impl IntoRespons
 }
 
 async fn bootstrap_complete(
-    State(_state): State<GatewayState>,
-    Json(_payload): Json<BootstrapCompletePayload>,
+    State(state): State<GatewayState>,
+    Json(payload): Json<BootstrapCompletePayload>,
 ) -> impl IntoResponse {
+    let _ = payload.owner_email;
+    if let Some(data_dir) = state.data_dir.as_deref() {
+        let path = data_dir.join(".desktop-bootstrap.json");
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("status".to_string(), serde_json::json!("complete"));
+                    object.insert("completed".to_string(), serde_json::json!(true));
+                    object.remove("password");
+                    if let Ok(bytes) = serde_json::to_vec_pretty(&value) {
+                        let temporary = path.with_extension("tmp");
+                        if fs::write(&temporary, bytes).is_ok() {
+                            let _ = fs::rename(temporary, path);
+                        }
+                    }
+                }
+            }
+        }
+    }
     Json(serde_json::json!({"completed": true}))
+}
+
+async fn set_target(
+    State(state): State<GatewayState>,
+    Json(payload): Json<TargetPayload>,
+) -> Response {
+    let store = state.control.instances().await;
+    let record = match payload.mode {
+        InstanceMode::Local => store
+            .instances
+            .into_iter()
+            .find(|item| matches!(item.mode, InstanceMode::Local))
+            .ok_or_else(|| anyhow!("local instance is not configured")),
+        InstanceMode::Remote => {
+            let target = payload
+                .target_url
+                .as_deref()
+                .ok_or_else(|| anyhow!("target_url is required for a remote instance"));
+            target.map(|url| InstanceRecord {
+                id: format!("remote-{}", uuid_like_id()),
+                name: payload.name.unwrap_or_else(default_instance_name),
+                mode: InstanceMode::Remote,
+                url: url.to_string(),
+            })
+        }
+    };
+    let record = match record {
+        Ok(record) => record,
+        Err(error) => return bad_request(error),
+    };
+    let compatibility = if matches!(record.mode, InstanceMode::Remote) {
+        match check_remote_compatibility(&state, &record).await {
+            Ok(value) if !value.compatible => {
+                return Json(serde_json::json!({
+                    "instance": record,
+                    "compatibility": value,
+                }))
+                .into_response();
+            }
+            Ok(value) => Some(value),
+            Err(error) => return bad_gateway(error),
+        }
+    } else {
+        None
+    };
+    if let Err(error) = state
+        .control
+        .set_instance(&state_path(&state), record.clone())
+        .await
+    {
+        return bad_request(error);
+    }
+    Json(serde_json::json!({"instance": record, "compatibility": compatibility})).into_response()
 }
 
 async fn save_instance(
@@ -467,33 +561,37 @@ async fn remote_compatibility(
     Query(_query): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     let snapshot = state.control.snapshot().await;
-    let url = match snapshot.target.http_url("/api/v1/version") {
-        Ok(url) => url,
-        Err(error) => return bad_gateway(error),
-    };
-    let response = match state.client.get(url).send().await {
-        Ok(response) => response,
-        Err(error) => return bad_gateway(error),
-    };
+    match check_remote_compatibility(
+        &state,
+        &InstanceRecord {
+            id: snapshot.instance.id,
+            name: snapshot.instance.name,
+            mode: InstanceMode::Remote,
+            url: snapshot.target.base_url().to_string(),
+        },
+    )
+    .await
+    {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => bad_gateway(error),
+    }
+}
+
+async fn check_remote_compatibility(
+    state: &GatewayState,
+    record: &InstanceRecord,
+) -> anyhow::Result<CompatibilityResponse> {
+    let target = GatewayTarget::parse(&record.url)?;
+    let url = target.http_url("/api/v1/version")?;
+    let response = state.client.get(url).send().await?;
     let status = response.status();
-    let body = match response.text().await {
-        Ok(body) => body,
-        Err(error) => return bad_gateway(error),
-    };
-    let payload = match serde_json::from_str::<serde_json::Value>(&body) {
-        Ok(payload) => payload,
-        Err(error) => return bad_gateway(error),
-    };
+    let payload = response.json::<serde_json::Value>().await?;
     if !status.is_success() {
-        return (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({
-                "error": "remote_version_check_failed",
-                "status": status.as_u16(),
-                "payload": payload,
-            })),
-        )
-            .into_response();
+        return Err(anyhow!(
+            "remote version endpoint returned {}: {}",
+            status,
+            payload
+        ));
     }
     let cloud_version = string_field(&payload, "version");
     let min_version = string_field(&payload, "desktop_min_version");
@@ -521,9 +619,9 @@ async fn remote_compatibility(
     } else {
         None
     };
-    Json(CompatibilityResponse {
+    Ok(CompatibilityResponse {
         compatible,
-        target_url: snapshot.target.base_url().to_string(),
+        target_url: record.url.clone(),
         cloud_name: string_field(&payload, "name"),
         cloud_version,
         api_contract,
@@ -541,7 +639,19 @@ async fn remote_compatibility(
             .unwrap_or_default(),
         reason,
     })
-    .into_response()
+}
+
+fn bootstrap_payload(data_dir: Option<&Path>) -> Option<serde_json::Value> {
+    let path = data_dir?.join(".desktop-bootstrap.json");
+    let raw = fs::read_to_string(path).ok()?;
+    let value = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    let object = value.as_object()?;
+    if object.get("status").and_then(|value| value.as_str()) == Some("complete")
+        || object.get("completed").and_then(|value| value.as_bool()) == Some(true)
+    {
+        return None;
+    }
+    Some(value)
 }
 
 fn state_path(state: &GatewayState) -> PathBuf {
@@ -612,4 +722,82 @@ pub(crate) fn bad_gateway(error: impl std::fmt::Display) -> Response {
         })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn test_root(label: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock before unix epoch")
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "beecount-gateway-{label}-{}-{stamp}",
+            std::process::id()
+        ))
+    }
+
+    #[tokio::test]
+    async fn gateway_serves_shell_and_runtime_from_local_control_plane() {
+        let root = test_root("routes");
+        let web = root.join("web");
+        let shell = root.join("shell");
+        std::fs::create_dir_all(&web).expect("create web directory");
+        std::fs::create_dir_all(&shell).expect("create shell directory");
+        std::fs::write(web.join("index.html"), "web-ui").expect("write web index");
+        std::fs::write(shell.join("index.html"), "shell-ui").expect("write shell index");
+
+        let gateway = GatewayHandle::start(GatewayConfig {
+            static_dir: web,
+            shell_dir: shell,
+            target_url: "http://127.0.0.1:9".to_string(),
+            instance_store_path: root.join("instances.json"),
+            data_dir: None,
+            initial_instance: InstanceRecord {
+                id: "local".to_string(),
+                name: "本地 Cloud".to_string(),
+                mode: InstanceMode::Local,
+                url: "http://127.0.0.1:9".to_string(),
+            },
+        })
+        .await
+        .expect("start gateway");
+
+        let client = reqwest::Client::new();
+        let base = gateway.base_url();
+        let health = client
+            .get(format!("{base}/desktop/health"))
+            .send()
+            .await
+            .expect("health request")
+            .text()
+            .await
+            .expect("health body");
+        assert!(health.contains("ok"));
+        let shell_body = client
+            .get(format!("{base}/desktop/shell"))
+            .send()
+            .await
+            .expect("shell request")
+            .text()
+            .await
+            .expect("shell body");
+        assert_eq!(shell_body, "shell-ui");
+        let runtime = client
+            .get(format!("{base}/desktop/runtime"))
+            .send()
+            .await
+            .expect("runtime request")
+            .json::<serde_json::Value>()
+            .await
+            .expect("runtime json");
+        assert_eq!(runtime["mode"], "local");
+        assert_eq!(runtime["instance_id"], "local");
+
+        gateway.shutdown().await.expect("shutdown gateway");
+        std::fs::remove_dir_all(root).expect("remove test root");
+    }
 }

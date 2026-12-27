@@ -3,37 +3,159 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>BeeCount Desktop R1</title>
+    <title>BeeCount Desktop</title>
     <style>
-      :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-      body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #111827; color: #f9fafb; }
-      main { width: min(680px, calc(100vw - 48px)); padding: 32px; border: 1px solid #374151; border-radius: 20px; background: #1f2937; box-shadow: 0 24px 80px #0006; }
-      h1 { margin-top: 0; }
-      code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-      pre { padding: 16px; border-radius: 12px; background: #111827; overflow: auto; }
-      .ok { color: #86efac; }
-      .error { color: #fca5a5; }
+      :root { color-scheme: light; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #17202a; background: #f4f6f8; }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; display: grid; place-items: center; }
+      main { width: min(760px, calc(100vw - 40px)); padding: 36px; border-radius: 24px; background: #fff; box-shadow: 0 24px 80px #17202a18; }
+      header { display: flex; align-items: center; gap: 14px; margin-bottom: 28px; }
+      .bee { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 13px; background: #f7c948; font-size: 24px; }
+      h1 { margin: 0; font-size: 25px; letter-spacing: -0.02em; }
+      .muted { color: #67727e; }
+      .status { margin: 0 0 22px; padding: 12px 14px; border-radius: 12px; background: #eef5ff; color: #24568d; }
+      .status.error { background: #fff0f0; color: #a33a3a; }
+      .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+      .card { padding: 20px; border: 1px solid #e1e6eb; border-radius: 16px; }
+      .card h2 { margin: 0 0 8px; font-size: 17px; }
+      .card p { min-height: 44px; margin: 0 0 18px; line-height: 1.5; color: #67727e; font-size: 14px; }
+      button, input { width: 100%; border-radius: 10px; font: inherit; }
+      button { padding: 11px 14px; border: 0; background: #1d6fe9; color: #fff; cursor: pointer; font-weight: 600; }
+      button.secondary { border: 1px solid #d7dde5; background: #fff; color: #263342; }
+      button:disabled { opacity: .55; cursor: wait; }
+      label { display: block; margin: 0 0 7px; font-size: 13px; font-weight: 600; color: #475360; }
+      input { padding: 11px 12px; border: 1px solid #ccd4dd; margin-bottom: 11px; }
+      .remote { grid-column: 1 / -1; }
+      .credentials { margin: 14px 0; padding: 13px; border-radius: 11px; background: #fff9e8; color: #654d0a; font-size: 14px; line-height: 1.55; }
+      code { padding: 2px 4px; border-radius: 5px; background: #f2f3f5; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+      pre { max-height: 160px; margin: 18px 0 0; padding: 12px; overflow: auto; border-radius: 10px; background: #17202a; color: #d7e1ec; font-size: 11px; }
+      .hidden { display: none; }
+      @media (max-width: 640px) { main { padding: 24px; } .grid { grid-template-columns: 1fr; } .remote { grid-column: auto; } }
     </style>
   </head>
   <body>
     <main>
-      <h1>BeeCount Desktop R1</h1>
-      <p id="status">正在检查本地 Gateway…</p>
-      <pre id="runtime">等待 /desktop/runtime</pre>
+      <header>
+        <div class="bee">🐝</div>
+        <div>
+          <h1>BeeCount Desktop</h1>
+          <div class="muted">本地 UI，连接本地或远程 Cloud</div>
+        </div>
+      </header>
+
+      <p id="status" class="status">正在检查桌面运行环境…</p>
+
+      <section id="choices" class="grid hidden">
+        <article class="card">
+          <h2>使用本地 Cloud</h2>
+          <p>数据保存在这台电脑的应用数据目录，不需要 Docker、Python 或数据库。</p>
+          <button id="local-button">打开本地账本</button>
+          <div id="credentials" class="credentials hidden"></div>
+        </article>
+
+        <article class="card">
+          <h2>连接已有 Cloud</h2>
+          <p>业务页面仍使用本地打包 UI，数据请求由桌面 Gateway 转发到你的 Cloud。</p>
+          <button id="remote-button" class="secondary">配置远程 Cloud</button>
+        </article>
+
+        <article id="remote-form" class="card remote hidden">
+          <label for="remote-url">Cloud 地址</label>
+          <input id="remote-url" type="url" placeholder="https://cloud.example.com" autocomplete="url" />
+          <button id="remote-save">检查并连接</button>
+        </article>
+      </section>
+
+      <pre id="diagnostics" class="hidden"></pre>
     </main>
     <script>
-      Promise.all([fetch('/desktop/health'), fetch('/desktop/runtime')])
-        .then(async ([health, runtime]) => {
-          if (!health.ok || !runtime.ok) throw new Error(`Gateway HTTP ${health.status}/${runtime.status}`)
-          const value = await runtime.json()
-          document.querySelector('#status').textContent = '本地 Gateway 已启动'
-          document.querySelector('#status').className = 'ok'
-          document.querySelector('#runtime').textContent = JSON.stringify(value, null, 2)
-        })
-        .catch((error) => {
-          document.querySelector('#status').textContent = `Gateway 检查失败：${error.message}`
-          document.querySelector('#status').className = 'error'
-        })
+      const status = document.querySelector('#status')
+      const choices = document.querySelector('#choices')
+      const credentials = document.querySelector('#credentials')
+      const diagnostics = document.querySelector('#diagnostics')
+      const remoteForm = document.querySelector('#remote-form')
+      const remoteUrl = document.querySelector('#remote-url')
+
+      function setStatus(message, error = false) {
+        status.textContent = message
+        status.className = error ? 'status error' : 'status'
+      }
+
+      async function json(url, options) {
+        const response = await fetch(url, options)
+        const text = await response.text()
+        let body = {}
+        try { body = text ? JSON.parse(text) : {} } catch (_) { body = { raw: text } }
+        if (!response.ok) throw new Error(body.message || body.detail || `HTTP ${response.status}`)
+        return body
+      }
+
+      function setActiveInstance(runtime) {
+        if (runtime && runtime.instance_id) {
+          try { window.localStorage.setItem('beecount.desktop.active_instance_id', runtime.instance_id) } catch (_) {}
+        }
+      }
+
+      async function openBusinessUi() {
+        try {
+          const runtime = await json('/desktop/runtime')
+          setActiveInstance(runtime)
+        } catch (_) {}
+        window.location.assign('/app/overview')
+      }
+
+      async function loadRuntime() {
+        try {
+          const runtime = await json('/desktop/runtime')
+          choices.classList.remove('hidden')
+          diagnostics.textContent = JSON.stringify(runtime, null, 2)
+          diagnostics.classList.remove('hidden')
+          setStatus(`Gateway 已启动 · ${runtime.mode || 'desktop'} · ${runtime.target_url || ''}`)
+          if (runtime.mode === 'local' && runtime.bootstrap && runtime.bootstrap.status === 'pending') {
+            const value = runtime.bootstrap
+            credentials.innerHTML = `首次启动已创建本地账号。邮箱 <code>${value.email}</code><br>密码 <code>${value.password}</code><br><small>进入账本后可以修改密码。</small>`
+            credentials.classList.remove('hidden')
+          }
+        } catch (error) {
+          setStatus(`桌面 Gateway 检查失败：${error.message}`, true)
+          diagnostics.textContent = String(error.stack || error)
+          diagnostics.classList.remove('hidden')
+        }
+      }
+
+      document.querySelector('#local-button').addEventListener('click', async () => {
+        const button = document.querySelector('#local-button')
+        button.disabled = true
+        try {
+          await json('/desktop/target', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ mode: 'local' }) })
+          await openBusinessUi()
+        } catch (error) {
+          setStatus(`本地 Cloud 尚未就绪：${error.message}`, true)
+          button.disabled = false
+        }
+      })
+
+      document.querySelector('#remote-button').addEventListener('click', () => {
+        remoteForm.classList.toggle('hidden')
+        remoteUrl.focus()
+      })
+
+      document.querySelector('#remote-save').addEventListener('click', async () => {
+        const button = document.querySelector('#remote-save')
+        const value = remoteUrl.value.trim()
+        if (!value) return setStatus('请输入 Cloud 地址', true)
+        button.disabled = true
+        try {
+          const result = await json('/desktop/target', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ mode: 'remote', target_url: value }) })
+          if (result.compatibility && result.compatibility.compatible === false) throw new Error(result.compatibility.reason || result.compatibility.message || '远程 Cloud 与当前桌面版本不兼容')
+          await openBusinessUi()
+        } catch (error) {
+          setStatus(`远程 Cloud 检查失败：${error.message}`, true)
+          button.disabled = false
+        }
+      })
+
+      void loadRuntime()
     </script>
   </body>
 </html>

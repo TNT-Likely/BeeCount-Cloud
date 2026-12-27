@@ -1,4 +1,5 @@
 use std::env;
+use std::fs::{self, File, OpenOptions};
 use std::net::TcpListener as StdTcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -16,6 +17,7 @@ use reqwest::Client;
 #[derive(Clone, Default)]
 pub struct SidecarSupervisor {
     child: Arc<Mutex<Option<Child>>>,
+    lock: Arc<Mutex<Option<(PathBuf, File)>>>,
 }
 
 impl SidecarSupervisor {
@@ -49,6 +51,7 @@ impl SidecarSupervisor {
             .ok_or_else(|| {
                 anyhow!("BECOUNT_DESKTOP_DATA_DIR is required when starting a sidecar")
             })?;
+        let lock = acquire_instance_lock(&data_dir)?;
         let script_mode = script.is_some();
         let project_root = env::var_os("BECOUNT_DESKTOP_PROJECT_ROOT")
             .map(PathBuf::from)
@@ -61,6 +64,13 @@ impl SidecarSupervisor {
                 project_root
                     .as_ref()
                     .map(|root| root.join("frontend/apps/web/dist"))
+            })
+            .or_else(|| {
+                executable.as_ref().and_then(|path| {
+                    PathBuf::from(path)
+                        .parent()
+                        .map(|parent| parent.join("web"))
+                })
             })
             .ok_or_else(|| anyhow!("BECOUNT_DESKTOP_WEB_DIR is required for a packaged sidecar"))?;
 
@@ -99,6 +109,7 @@ impl SidecarSupervisor {
             .context("failed to spawn BeeCount Cloud sidecar")?;
         let supervisor = Self {
             child: Arc::new(Mutex::new(Some(child))),
+            lock: Arc::new(Mutex::new(Some(lock))),
         };
         let target = format!("http://{host}:{port}");
         if let Err(error) = wait_for_health(&target).await {
@@ -113,10 +124,69 @@ impl SidecarSupervisor {
             return;
         };
         let Some(mut child) = guard.take() else {
+            if let Ok(mut lock) = self.lock.lock() {
+                release_instance_lock(lock.take());
+            }
             return;
         };
         let _ = child.kill();
         let _ = child.wait();
+        if let Ok(mut lock) = self.lock.lock() {
+            release_instance_lock(lock.take());
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        let Ok(mut guard) = self.child.lock() else {
+            return false;
+        };
+        let Some(child) = guard.as_mut() else {
+            return false;
+        };
+        match child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(_)) | Err(_) => false,
+        }
+    }
+}
+
+fn acquire_instance_lock(data_dir: &PathBuf) -> anyhow::Result<(PathBuf, File)> {
+    fs::create_dir_all(data_dir)
+        .with_context(|| format!("failed to create data directory {}", data_dir.display()))?;
+    let path = data_dir.join(".desktop-instance.lock");
+    match OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(mut file) => {
+            use std::io::Write;
+            writeln!(file, "{}", std::process::id())?;
+            Ok((path, file))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            #[cfg(unix)]
+            if let Ok(raw_pid) = fs::read_to_string(&path) {
+                let pid = raw_pid.trim();
+                let running = !pid.is_empty()
+                    && Command::new("kill")
+                        .args(["-0", pid])
+                        .status()
+                        .map(|status| status.success())
+                        .unwrap_or(false);
+                if !running {
+                    let _ = fs::remove_file(&path);
+                    return acquire_instance_lock(data_dir);
+                }
+            }
+            Err(anyhow!(
+                "another BeeCount Desktop local Cloud is already using {}",
+                data_dir.display()
+            ))
+        }
+        Err(error) => Err(error).with_context(|| format!("failed to lock {}", data_dir.display())),
+    }
+}
+
+fn release_instance_lock(lock: Option<(PathBuf, File)>) {
+    if let Some((path, _file)) = lock {
+        let _ = fs::remove_file(path);
     }
 }
 

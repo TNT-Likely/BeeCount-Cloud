@@ -31,18 +31,30 @@ The Desktop launcher provides these options.
 
 The sidecar writes no user data to its installation directory.
 
-## PyInstaller spike
+When `BECOUNT_DESKTOP_MODE=local` is set, the wrapper creates
+`<data-dir>/.desktop-bootstrap.json` on a new database. The generated owner
+credentials are consumed by the Desktop setup page and removed after the first
+successful login. Existing databases are marked complete automatically.
+
+The Desktop supervisor also holds `<data-dir>/.desktop-instance.lock` while the
+sidecar is running, which prevents two local Cloud processes from opening the
+same SQLite data directory concurrently.
+
+## PyInstaller bundle
 
 Build on each target operating system and architecture.
 
 ```bash
 python -m pip install -r desktop/sidecar/requirements-desktop.txt
-python -m PyInstaller desktop/sidecar/beecount_cloud.spec --clean
+python desktop/scripts/build_sidecar.py --clean \
+  --distpath /tmp/beecount-sidecar-dist \
+  --workpath /tmp/beecount-sidecar-build
 ```
 
-The spec intentionally uses an `onedir` bundle during R1. The Tauri bundle
-staging step still needs to copy the React dist and verify `alembic.ini` and
-`alembic/` before producing an installer.
+The spec uses an `onedir` bundle so a failed import or missing native resource
+can be diagnosed from the installed files. `stage_bundle.py` copies this
+directory under `desktop/bundle/sidecar` and emits a manifest and checksums
+before Tauri builds an installer.
 
 On macOS arm64, the R1 bundle is approximately 87 MB before the React dist and
 Tauri wrapper are added. The packaged executable has been started against a

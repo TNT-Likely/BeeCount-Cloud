@@ -1,6 +1,6 @@
 # BeeCount Desktop Roadmap
 
-状态为待确认方案。
+R0–R4 已按本分支实现，R2–R4 的实测范围见 `R2_R4_VALIDATION_REPORT.md`。
 
 ## 阶段总览
 
@@ -8,9 +8,9 @@
 | --- | --- | ---: | --- |
 | R0 | 方案冻结 | 1 周 | 产品、架构、兼容性、安全和版本策略 |
 | R1 | 技术验证 | 10–15 人日 | Tauri、Gateway、sidecar、SQLite 启动链路 |
-| R2 | MVP | 30–50 人日 | Local、Remote、本地 UI、实例管理、导出 |
-| R3 | 生产化 | 20–30 人日 | 签名、更新、迁移回滚、诊断和安装 QA |
-| R4 | 桌面增强 | 15–30 人日 | 托盘、通知、LAN、二维码、文件关联 |
+| R2 | 已实现 | 30–50 人日 | Local、Remote、本地 UI、实例管理、session 隔离、备份恢复 |
+| R3 | 已实现工程骨架 | 20–30 人日 | bundle staging、sidecar externalBin、快照恢复、校验和 updater manifest |
+| R4 | 已实现状态机 | 15–30 人日 | 托盘、开机启动配置、文件关联解析、LAN sharing 安全状态 |
 | R5 | 扩展 | 后续评估 | Linux、更多架构、持续同步 |
 
 ## R0 方案冻结
@@ -61,6 +61,14 @@
 - 导出和基础恢复
 - 日志导出
 
+### 当前实现
+
+- Local Cloud 使用 OS 应用数据目录、sidecar bootstrap owner 和单实例锁
+- Remote Cloud 使用本地打包 Web UI，通过 Gateway 动态切换远端 target
+- `/desktop/runtime` 返回实例、版本和首次启动状态
+- token、refresh token、device id、user id 和 sync cursor 按实例 namespace 保存
+- `create_runtime_snapshot.py`、`restore_runtime_snapshot.py` 和桌面备份模块覆盖 SQLite、附件、JWT secret
+
 ### 退出条件
 
 - Local / Remote 反复切换不串 token、device ID 和 cursor
@@ -79,6 +87,13 @@
 - sidecar 崩溃诊断
 - 许可证和第三方 notices
 
+### 当前实现
+
+- macOS arm64、macOS x64、Windows x64 的发布矩阵和 Tauri bundle staging 已接入 workflow
+- PyInstaller onedir sidecar、目标三元组 externalBin、bundle manifest 和 SHA-256 已接入
+- 升级前 SQLite online backup、附件和运行时 secret 快照已接入
+- updater manifest 生成脚本已接入发布产物。签名、公证和私钥由发布环境提供
+
 ### 退出条件
 
 - 从至少一个旧版本升级成功
@@ -95,6 +110,12 @@
 - 二维码配对
 - Windows 防火墙提示
 - CSV/XLSX 文件关联
+
+### 当前实现
+
+- 托盘菜单、启动参数文件解析和跨平台开机启动注册入口已实现
+- LAN sharing 默认关闭，启用时要求非回环地址并生成短期 pairing token
+- 真实 LAN 监听重绑定、Windows 防火墙授权、二维码展示和原生通知保留为下一轮系统联调
 
 ## R5 扩展
 

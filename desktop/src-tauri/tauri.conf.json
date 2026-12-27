@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "BeeCount Desktop",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "identifier": "com.tntlikely.beecount.desktop",
   "build": {
     "frontendDist": "../shell-ui"
@@ -23,10 +23,25 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
     "targets": "all",
+    "category": "Finance",
+    "shortDescription": "Local and remote BeeCount Cloud desktop client",
+    "longDescription": "BeeCount Desktop provides a native desktop shell for local and remote BeeCount Cloud instances.",
+    "copyright": "Copyright (C) BeeCount contributors",
+    "license": "AGPL-3.0-only",
+    "licenseFile": "../../LICENSE",
+    "externalBin": [],
     "resources": [
-      "../shell-ui"
+      "../bundle"
+    ],
+    "fileAssociations": [
+      {
+        "ext": ["csv", "xls", "xlsx"],
+        "mimeType": "application/octet-stream",
+        "name": "BeeCount import file",
+        "description": "Open a spreadsheet in BeeCount Desktop"
+      }
     ]
   }
 }

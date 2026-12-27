@@ -92,7 +92,7 @@ const tokenKey = () => desktopStorageKey('token', API_BASE)
 function clearUserScopedStorage(userId: string): void {
   if (typeof window === 'undefined' || !userId) return
   try {
-    window.localStorage.removeItem(`beecount.active-ledger.${userId}`)
+    window.localStorage.removeItem(desktopStorageKey(`active-ledger.${userId}`, API_BASE))
     const prefix = `beecount:web:txFilter:v1:${userId}:`
     const doomed: string[] = []
     for (let i = 0; i < window.localStorage.length; i += 1) {
@@ -181,6 +181,11 @@ function AppRoutes() {
           ) : (
             <LoginPage
               onLoggedIn={(nextToken) => {
+                void fetch('/desktop/bootstrap/complete', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({})
+                }).catch(() => undefined)
                 setToken(nextToken)
                 navigate('/app/overview', { replace: true })
               }}

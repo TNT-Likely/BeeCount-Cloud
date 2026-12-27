@@ -1,6 +1,9 @@
 # 版本策略与发布关系
 
-状态为待确认方案。
+当前实现继续使用 Cloud 与 Desktop 独立发布。R2–R4 已在 `feature/beecount-desktop-r1`
+完成统一 PR 的工程实现，版本策略本身不随实现分支改变。
+
+状态为已确认方案，实际实现和残余缺口见 R2_R4_VALIDATION_REPORT.md。
 
 ## 结论
 
