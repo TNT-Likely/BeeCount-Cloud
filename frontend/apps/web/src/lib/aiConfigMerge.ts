@@ -19,10 +19,9 @@ import { BUILTIN_PROVIDER_ID } from '@beecount/api-client'
  *  - `...(current ?? {})` spread 让所有现有字段(含未来 mobile 加的)透传保留
  *  - 只对 web 管的字段(providers / binding)给默认值兜底
  *  - **不**给 mobile-only 字段(custom_prompt / strategy / bill_extraction_enabled
- *    / use_vision)写默认值 —— 否则 current 没有这字段时,我们写 `''` 或 `false`
+ *    / use_vision)或 `thinking` 写默认值 —— 否则 current 没有这字段时,我们写空值
  *    会通过 PATCH 推到 server,server 广播给 mobile,**mobile applyFromServer
- *    会把本地真实值覆盖成空**。曾经触发过 mobile 端用户 prompt 被 web 端清掉
- *    的回归。
+ *    会把本地真实值覆盖成空**。
  *
  *    判断规则:仅在 patch 显式传入时才写;否则交给 ...current spread 透传(有
  *    就保留,没有就保持没有)。
@@ -37,6 +36,16 @@ export function mergeAiConfig(
     providers: patch.providers ?? safeCurrent.providers ?? [],
     binding: patch.binding ?? safeCurrent.binding ?? {},
   }
+  if (patch.thinking !== undefined) {
+    const currentThinking =
+      safeCurrent.thinking && typeof safeCurrent.thinking === 'object'
+        ? safeCurrent.thinking
+        : {}
+    result.thinking = {
+      ...currentThinking,
+      ...patch.thinking,
+    }
+  }
   // mobile-only 字段:仅在 patch 明确指定时覆盖;否则 ...safeCurrent spread 已透传
   if (patch.custom_prompt !== undefined) result.custom_prompt = patch.custom_prompt
   if (patch.strategy !== undefined) result.strategy = patch.strategy
@@ -48,7 +57,8 @@ export function mergeAiConfig(
 }
 
 /**
- * 删除一个 provider + 自动调整 binding(被解绑的能力 fallback 到 zhipu_glm)。
+ * 删除一个 provider + 自动调整 binding(被解绑的场景 fallback 到 zhipu_glm,
+ * 并清理对应 `*ModelId`,避免残留被删服务商的旧模型 ID)。
  *
  * 返回 `null` = 拒绝删除(目标是内置 / 不存在)。这是跟 mobile
  * `AIProviderManager.deleteProvider` 第 170-173 行的硬约束对齐 —— UI 层
@@ -64,20 +74,39 @@ export function applyDeleteFallback(
   if (target.isBuiltIn) return null
 
   const nextProviders = providers.filter((p) => p.id !== deletedId)
+  const hasBuiltIn = nextProviders.some((p) => p.id === BUILTIN_PROVIDER_ID)
   const next: AICapabilityBinding = { ...binding }
-  if (next.textProviderId === deletedId) next.textProviderId = BUILTIN_PROVIDER_ID
-  if (next.visionProviderId === deletedId) next.visionProviderId = BUILTIN_PROVIDER_ID
-  if (next.speechProviderId === deletedId) next.speechProviderId = BUILTIN_PROVIDER_ID
+
+  const fallbackScene = (
+    providerKey: 'chatProviderId' | 'textProviderId' | 'visionProviderId' | 'speechProviderId',
+    modelKey: 'chatModelId' | 'textModelId' | 'visionModelId' | 'speechModelId',
+  ) => {
+    if (next[providerKey] === deletedId) {
+      if (hasBuiltIn) {
+        next[providerKey] = BUILTIN_PROVIDER_ID
+      } else {
+        delete next[providerKey]
+      }
+      delete next[modelKey]
+    }
+  }
+
+  fallbackScene('chatProviderId', 'chatModelId')
+  fallbackScene('textProviderId', 'textModelId')
+  fallbackScene('visionProviderId', 'visionModelId')
+  fallbackScene('speechProviderId', 'speechModelId')
+
   return { providers: nextProviders, binding: next }
 }
 
-/** 当前 binding 里被指定 providerId 占用的能力名,用于 delete confirm 时显示。 */
+/** 当前 binding 里被指定 providerId 占用的场景名,用于 delete confirm 时显示。 */
 export function capabilitiesBoundTo(
   binding: AICapabilityBinding | null | undefined,
   providerId: string
-): Array<'text' | 'vision' | 'speech'> {
-  const result: Array<'text' | 'vision' | 'speech'> = []
+): Array<'chat' | 'text' | 'vision' | 'speech'> {
+  const result: Array<'chat' | 'text' | 'vision' | 'speech'> = []
   if (!binding) return result
+  if (binding.chatProviderId === providerId) result.push('chat')
   if (binding.textProviderId === providerId) result.push('text')
   if (binding.visionProviderId === providerId) result.push('vision')
   if (binding.speechProviderId === providerId) result.push('speech')

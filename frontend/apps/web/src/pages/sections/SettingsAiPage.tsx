@@ -6,6 +6,7 @@ import { type AIConfig, patchProfileMe } from '@beecount/api-client'
 
 import { CapabilityBindingCard } from '../../components/ai-config/CapabilityBindingCard'
 import { ProvidersCard } from '../../components/ai-config/ProvidersCard'
+import { ThinkingSettingsCard } from '../../components/ai-config/ThinkingSettingsCard'
 import { useAuth } from '../../context/AuthContext'
 import { localizeError } from '../../i18n/errors'
 import { useWebConfig } from '../../context/WebConfigContext'
@@ -67,6 +68,7 @@ export function SettingsAiPage() {
         </div>
       )}
       <CapabilityBindingCard config={config} saving={saving} onSave={saveAiConfig} />
+      <ThinkingSettingsCard config={config} saving={saving} onSave={saveAiConfig} />
 
       {!profileMe?.ai_config ? (
         <Card className="bc-panel">

@@ -105,6 +105,42 @@ describe('mergeAiConfig', () => {
     expect(next.another_unknown).toEqual({ nested: true })
     expect(next.providers).toHaveLength(1)
   })
+
+  it('does NOT inject default thinking when patch.thinking is undefined, and preserves existing thinking', () => {
+    const withoutThinking = mergeAiConfig({ providers: [], binding: {} }, { providers: [{ id: 'a', name: 'A' }] }) as Record<string, any>
+    expect('thinking' in withoutThinking).toBe(false)
+
+    const withThinking = mergeAiConfig(
+      {
+        providers: [],
+        binding: {},
+        thinking: { thinkingMode: 'on', bookkeepingThinkingMode: 'off' },
+      },
+      { providers: [{ id: 'a', name: 'A' }] },
+    )
+    expect(withThinking.thinking).toEqual({
+      thinkingMode: 'on',
+      bookkeepingThinkingMode: 'off',
+    })
+  })
+
+  it('shallow-merges patch.thinking into existing thinking settings', () => {
+    const next = mergeAiConfig(
+      {
+        providers: [],
+        binding: {},
+        thinking: { thinkingMode: 'followModel', bookkeepingThinkingMode: 'off' },
+      },
+      {
+        thinking: { thinkingMode: 'on', thinkingEffort: 'max' },
+      },
+    )
+    expect(next.thinking).toEqual({
+      thinkingMode: 'on',
+      thinkingEffort: 'max',
+      bookkeepingThinkingMode: 'off',
+    })
+  })
 })
 
 describe('applyDeleteFallback', () => {
@@ -146,6 +182,42 @@ describe('applyDeleteFallback', () => {
     const result = applyDeleteFallback(providers, {}, 'does_not_exist')
     expect(result).toBeNull()
   })
+
+  it('handles 4-scene fallback including chatProviderId and clears stale *ModelId fields', () => {
+    const providers = [builtIn, custom1, custom2]
+    const binding = {
+      chatProviderId: 'cust1',
+      chatModelId: 'deepseek-reasoner',
+      textProviderId: 'cust1',
+      textModelId: 'deepseek-chat',
+      visionProviderId: 'cust2',
+      visionModelId: 'qwen-vl-plus',
+      speechProviderId: 'cust1',
+      speechModelId: 'sensevoice',
+    }
+    const result = applyDeleteFallback(providers, binding, 'cust1')
+    expect(result).not.toBeNull()
+    expect(result!.binding.chatProviderId).toBe('zhipu_glm')
+    expect(result!.binding.chatModelId).toBeUndefined()
+    expect(result!.binding.textProviderId).toBe('zhipu_glm')
+    expect(result!.binding.textModelId).toBeUndefined()
+    expect(result!.binding.speechProviderId).toBe('zhipu_glm')
+    expect(result!.binding.speechModelId).toBeUndefined()
+    // vision 绑定在 cust2,保持 provider + model 不变
+    expect(result!.binding.visionProviderId).toBe('cust2')
+    expect(result!.binding.visionModelId).toBe('qwen-vl-plus')
+  })
+
+  it('clears providerId when built-in zhipu_glm is absent from remaining providers', () => {
+    const providers = [custom1, custom2]
+    const binding = { chatProviderId: 'cust1', chatModelId: 'model-a', textProviderId: 'cust2', textModelId: 'model-b' }
+    const result = applyDeleteFallback(providers, binding, 'cust1')
+    expect(result).not.toBeNull()
+    expect(result!.binding.chatProviderId).toBeUndefined()
+    expect(result!.binding.chatModelId).toBeUndefined()
+    expect(result!.binding.textProviderId).toBe('cust2')
+    expect(result!.binding.textModelId).toBe('model-b')
+  })
 })
 
 describe('capabilitiesBoundTo', () => {
@@ -153,13 +225,14 @@ describe('capabilitiesBoundTo', () => {
     expect(capabilitiesBoundTo(null, 'x')).toEqual([])
   })
 
-  it('returns capabilities matching providerId', () => {
+  it('returns capabilities matching providerId including chat', () => {
     const binding = {
+      chatProviderId: 'a',
       textProviderId: 'a',
       visionProviderId: 'a',
       speechProviderId: 'b',
     }
-    expect(capabilitiesBoundTo(binding, 'a')).toEqual(['text', 'vision'])
+    expect(capabilitiesBoundTo(binding, 'a')).toEqual(['chat', 'text', 'vision'])
     expect(capabilitiesBoundTo(binding, 'b')).toEqual(['speech'])
     expect(capabilitiesBoundTo(binding, 'c')).toEqual([])
   })

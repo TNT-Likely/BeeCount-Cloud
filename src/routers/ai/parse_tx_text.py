@@ -4,7 +4,7 @@
 
 跟 parse-tx-image 同套流程,差别:
 - 输入是 JSON body 的 text(不是 multipart image)
-- 用 chat provider(textProviderId)而不是 vision
+- 用 text provider(textProviderId + bookkeepingThinkingMode)而不是 vision
 - 不需要缓存(没图)
 """
 from __future__ import annotations
@@ -28,7 +28,8 @@ from ...services.ai import (
     build_parse_tx_text_messages,
     call_chat_json,
     get_user_custom_prompt,
-    resolve_chat_provider,
+    resolve_text_provider,
+    sanitize_error_message,
 )
 from .parse_tx_image import (
     SchemaInvalidError,
@@ -61,11 +62,14 @@ async def parse_tx_text(
 
     profile = db.scalar(select(UserProfile).where(UserProfile.user_id == current_user.id))
     try:
-        chat_cfg = resolve_chat_provider(current_user, profile)
+        chat_cfg = resolve_text_provider(current_user, profile)
     except NoChatProviderError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail={"error_code": "AI_NO_CHAT_PROVIDER", "message": str(exc)},
+            detail={
+                "error_code": "AI_NO_CHAT_PROVIDER",
+                "message": sanitize_error_message(str(exc)),
+            },
         )
 
     cats, cat_hierarchy, accts, ledger_currency = _load_ledger_context_with_hierarchy(
@@ -107,7 +111,10 @@ async def parse_tx_text(
     except ChatProviderError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail={"error_code": "AI_PROVIDER_ERROR", "message": str(exc)[:200]},
+            detail={
+                "error_code": "AI_PROVIDER_ERROR",
+                "message": sanitize_error_message(str(exc))[:200],
+            },
         )
 
     try:

@@ -50,6 +50,28 @@ export type ProfileAppearance = {
   note_display_mode?: 'category' | 'note'
 }
 
+export type AIProviderProtocol = 'standardChat' | 'zhipu' | 'onDevice'
+export type AIModelCapability = 'text' | 'chatTools' | 'vision' | 'speech' | 'thinking'
+export type AIModelThinkingControl = 'unknown' | 'unsupported' | 'toggle' | 'effortLevels' | 'fixedOn'
+export type AIThinkingEffort = 'low' | 'high' | 'max'
+export type AIThinkingMode = 'off' | 'followModel' | 'on'
+
+export type AIModelEntry = {
+  id: string
+  displayName?: string
+  capabilities?: AIModelCapability[]
+  thinkingControl?: AIModelThinkingControl
+  supportedEfforts?: AIThinkingEffort[]
+  verified?: boolean
+  verifiedAt?: string | null
+}
+
+export type AIThinkingSettings = {
+  thinkingMode?: AIThinkingMode
+  thinkingEffort?: AIThinkingEffort
+  bookkeepingThinkingMode?: AIThinkingMode
+}
+
 /**
  * AI 服务商单条配置 —— 字段命名严格对齐 mobile `AIServiceProviderConfig.toJson()`,
  * server 是透传 JSON,**不要** snake_case 化(mobile 期待 `textProviderId` /
@@ -64,13 +86,21 @@ export type AIProvider = {
   textModel?: string
   visionModel?: string
   audioModel?: string
+  templateId?: string | null
+  protocol?: AIProviderProtocol
+  savedModels?: AIModelEntry[]
   createdAt?: string // ISO 8601
 }
 
 export type AICapabilityBinding = {
+  chatProviderId?: string | null
+  chatModelId?: string | null
   textProviderId?: string | null
+  textModelId?: string | null
   visionProviderId?: string | null
+  visionModelId?: string | null
   speechProviderId?: string | null
+  speechModelId?: string | null
 }
 
 /**
@@ -80,6 +110,7 @@ export type AICapabilityBinding = {
 export type AIConfig = {
   providers?: AIProvider[]
   binding?: AICapabilityBinding
+  thinking?: AIThinkingSettings
   custom_prompt?: string
   strategy?: string
   bill_extraction_enabled?: boolean

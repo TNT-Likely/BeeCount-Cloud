@@ -40,11 +40,13 @@ export function ProviderDeleteDialog({
   const boundCaps = capabilitiesBoundTo(binding, target.id)
   const capLabels = boundCaps
     .map((c) =>
-      c === 'text'
-        ? t('ai.binding.text')
-        : c === 'vision'
-          ? t('ai.binding.vision')
-          : t('ai.binding.speech'),
+      c === 'chat'
+        ? t('ai.binding.chat')
+        : c === 'text'
+          ? t('ai.binding.text')
+          : c === 'vision'
+            ? t('ai.binding.vision')
+            : t('ai.binding.speech'),
     )
     .join('、')
 

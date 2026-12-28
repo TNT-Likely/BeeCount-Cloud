@@ -3,6 +3,7 @@ import { AlertCircle, CheckCircle2, Loader2, Play } from 'lucide-react'
 
 import { Button, useT } from '@beecount/ui'
 import {
+  ApiError,
   type AIProvider,
   type TestProviderCapability,
   type TestProviderErrorCode,
@@ -11,6 +12,7 @@ import {
 } from '@beecount/api-client'
 
 import { useAuth } from '../../context/AuthContext'
+import { sanitizeDiagnosticError } from '../../lib/aiProviderTemplates'
 
 type Status = 'idle' | 'running' | 'success' | 'fail'
 
@@ -19,27 +21,43 @@ export type ProviderTestResultSummary = TestProviderResult
 interface Props {
   provider: AIProvider
   capability: TestProviderCapability
+  /** 显式指定要测试的模型 ID(用于多模型行内测试)。 */
+  model?: string
   /** 父组件想感知结果(用于一键测试聚合 / 错误显示)时透传。 */
   onResult?: (capability: TestProviderCapability, result: TestProviderResult) => void
-  /** 没配置对应 model → 按钮变 disabled 加 dash 提示。 */
+  /** 没配置对应 model 或服务商不可用 → 按钮变 disabled 加 dash 提示。 */
   disabled?: boolean
   /** 一键测试场景下父级控制 status,组件外部驱动。不传则自管。 */
   externalStatus?: Status
   externalResult?: TestProviderResult | null
 }
 
+export function formatTestErrorMessage(
+  t: ReturnType<typeof useT>,
+  result: TestProviderResult | null | undefined,
+): string {
+  if (!result) return ''
+  const code = result.error_code as TestProviderErrorCode | null | undefined
+  let localized = ''
+  if (code) {
+    const key = `ai.editor.test.error.${code}`
+    const v = t(key)
+    if (v !== key) localized = v as string
+  }
+  const detail = sanitizeDiagnosticError(result.error_message)
+  if (localized && detail) {
+    return `${localized} — ${detail.slice(0, 200)}`
+  }
+  return localized || detail.slice(0, 200) || (t('ai.editor.test.error.AI_TEST_UNKNOWN') as string)
+}
+
 /**
- * 单能力测试按钮 —— loading / ✓ 通过 / ✗ 失败 三态。
- *
- * 失败时按钮 hover 显示 error_message;父组件可通过 onResult 拿 detail 自己
- * 渲染更显眼的 inline error。本期默认就 hover tooltip(原生 title),够用。
- *
- * 跟 mobile `ai_provider_manage_page.dart` 的「一键测试」+ 单能力测试按钮
- * 视觉对齐(loading / ✓ / ✗ / 重试)。
+ * 单能力 / 单模型测试按钮 —— loading / ✓ 通过 / ✗ 失败 三态。
  */
 export function ProviderTestButton({
   provider,
   capability,
+  model,
   onResult,
   disabled = false,
   externalStatus,
@@ -57,16 +75,25 @@ export function ProviderTestButton({
     setInternalStatus('running')
     setInternalResult(null)
     try {
-      const r = await testProvider(token, { provider, capability })
-      setInternalResult(r)
-      setInternalStatus(r.success ? 'success' : 'fail')
-      onResult?.(capability, r)
+      const raw = await testProvider(token, { provider, capability, model })
+      const sanitized: TestProviderResult = {
+        ...raw,
+        error_message: raw.error_message ? sanitizeDiagnosticError(raw.error_message) : raw.error_message,
+      }
+      setInternalResult(sanitized)
+      setInternalStatus(sanitized.success ? 'success' : 'fail')
+      onResult?.(capability, sanitized)
     } catch (err) {
-      // 全局速率限制 / 网络异常 → 抛 ApiError(包括 429 RATE_LIMITED)
+      const errorCode: TestProviderErrorCode =
+        err instanceof ApiError && err.status === 429
+          ? 'AI_TEST_RATE_LIMITED'
+          : err instanceof ApiError && err.code === 'AI_TEST_PROVIDER_UNAVAILABLE'
+            ? 'AI_TEST_PROVIDER_UNAVAILABLE'
+            : 'AI_TEST_NETWORK'
       const fallback: TestProviderResult = {
         success: false,
-        error_code: 'AI_TEST_RATE_LIMITED',
-        error_message: err instanceof Error ? err.message : String(err),
+        error_code: errorCode,
+        error_message: sanitizeDiagnosticError(err instanceof Error ? err.message : String(err)),
         latency_ms: 0,
         preview: '',
       }
@@ -87,10 +114,7 @@ export function ProviderTestButton({
     )
   }
 
-  const errorMessage =
-    result && !result.success
-      ? mapErrorMessage(t, result.error_code as TestProviderErrorCode | null, result.error_message)
-      : ''
+  const errorMessage = result && !result.success ? formatTestErrorMessage(t, result) : ''
 
   return (
     <Button
@@ -112,7 +136,7 @@ export function ProviderTestButton({
         status === 'fail'
           ? errorMessage
           : status === 'success' && result
-            ? t('ai.editor.test.success', { latency: result.latency_ms }) as string
+            ? (t('ai.editor.test.success', { latency: result.latency_ms }) as string)
             : (t('ai.editor.test.run') as string)
       }
     >
@@ -134,18 +158,4 @@ export function ProviderTestButton({
             : t('ai.editor.test.run')}
     </Button>
   )
-}
-
-function mapErrorMessage(
-  t: ReturnType<typeof useT>,
-  code: TestProviderErrorCode | null,
-  fallback: string | null | undefined,
-): string {
-  if (code) {
-    const key = `ai.editor.test.error.${code}`
-    const localized = t(key)
-    // i18n 没命中 key 时 useT 返回 key 本身,fallback 到 server message
-    if (localized !== key) return localized as string
-  }
-  return fallback || (t('ai.editor.test.error.AI_TEST_UNKNOWN') as string)
 }
