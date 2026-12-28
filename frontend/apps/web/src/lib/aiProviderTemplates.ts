@@ -697,3 +697,41 @@ export function resolveActiveSceneSelection(
     modelEntry: fallbackModel,
   }
 }
+
+/**
+ * 将远端 `/discover-models` 返回的模型元数据合并到已选条目中，
+ * 避免预填模板模型（如 `deepseek-chat`）勾选后丢失远端发现的
+ * `effortLevels` / `supportedEfforts` 等能力字段。
+ */
+export function mergeDiscoveredModelMetadata(
+  existing: AIModelEntry,
+  remote: AIModelEntry,
+): AIModelEntry {
+  const mergedCaps = Array.from(
+    new Set<AIModelCapability>([
+      ...(existing.capabilities ?? []),
+      ...(remote.capabilities ?? []),
+    ]),
+  )
+  const displayName =
+    existing.displayName && existing.displayName !== existing.id
+      ? existing.displayName
+      : remote.displayName || existing.displayName || existing.id
+  const thinkingControl =
+    remote.thinkingControl && remote.thinkingControl !== 'unknown'
+      ? remote.thinkingControl
+      : existing.thinkingControl
+  const supportedEfforts =
+    remote.supportedEfforts && remote.supportedEfforts.length > 0
+      ? [...remote.supportedEfforts]
+      : existing.supportedEfforts
+        ? [...existing.supportedEfforts]
+        : undefined
+  return {
+    ...existing,
+    displayName,
+    capabilities: mergedCaps.length > 0 ? mergedCaps : undefined,
+    thinkingControl,
+    ...(supportedEfforts && supportedEfforts.length > 0 ? { supportedEfforts } : {}),
+  }
+}

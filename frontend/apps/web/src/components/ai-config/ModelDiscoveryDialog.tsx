@@ -26,6 +26,7 @@ import {
   inferThinkingControl,
   isModelAllowed,
   isProviderUnavailable,
+  mergeDiscoveredModelMetadata,
   modelSupportsScene,
   normalizeBaseUrl,
   primaryCapabilityForModel,
@@ -165,6 +166,18 @@ export function ModelDiscoveryDialog({
       )
       const nowIso = new Date().toISOString()
       setDiscovered(allowed)
+      setCheckedMap((prev) => {
+        let changed = false
+        const next = new Map(prev)
+        for (const remote of allowed) {
+          const existing = next.get(remote.id)
+          if (existing) {
+            next.set(remote.id, mergeDiscoveredModelMetadata(existing, remote))
+            changed = true
+          }
+        }
+        return changed ? next : prev
+      })
       setUpdatedAt(nowIso)
       writeCatalogCache(cacheKey, {
         updatedAt: nowIso,
@@ -207,6 +220,13 @@ export function ModelDiscoveryDialog({
 
     const cached = readCatalogCache(cacheKey)
     if (cached) {
+      for (const remote of cached.models) {
+        const existing = nextChecked.get(remote.id)
+        if (existing) {
+          nextChecked.set(remote.id, mergeDiscoveredModelMetadata(existing, remote))
+        }
+      }
+      setCheckedMap(new Map(nextChecked))
       setDiscovered(cached.models)
       setUpdatedAt(cached.updatedAt || null)
       setListSupported(cached.listSupported !== false)

@@ -13,6 +13,7 @@ import {
   isOnDeviceProvider,
   isProviderUnavailable,
   matchesTemplateQuery,
+  mergeDiscoveredModelMetadata,
   modelSupportsScene,
   resolveActiveSceneSelection,
   resolveProviderTemplate,
@@ -268,6 +269,27 @@ describe('inferThinkingControl', () => {
       savedModels: [{ id: 'qwen3-4b', thinkingControl: 'toggle' }],
     }
     expect(inferThinkingControl(onDevice, 'qwen3-4b').control).toBe('unsupported')
+  })
+
+  it('merges freshly discovered effortLevels into pre-selected template entries without losing pretty displayName', () => {
+    const merged = mergeDiscoveredModelMetadata(
+      {
+        id: 'deepseek-chat',
+        displayName: 'DeepSeek Chat',
+        capabilities: ['text', 'chatTools', 'thinking'],
+        thinkingControl: 'toggle',
+      },
+      {
+        id: 'deepseek-chat',
+        displayName: 'deepseek-chat',
+        capabilities: ['text', 'chatTools', 'thinking'],
+        thinkingControl: 'effortLevels',
+        supportedEfforts: ['low', 'high', 'max'],
+      },
+    )
+    expect(merged.displayName).toBe('DeepSeek Chat')
+    expect(merged.thinkingControl).toBe('effortLevels')
+    expect(merged.supportedEfforts).toEqual(['low', 'high', 'max'])
   })
 })
 
