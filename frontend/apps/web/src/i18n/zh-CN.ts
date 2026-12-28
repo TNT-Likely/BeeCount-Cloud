@@ -596,6 +596,7 @@ const zhCN = {
   'ai.providers.title': '服务商',
   'ai.providers.badge.builtin': '内置',
   'ai.providers.badge.unavailable': '当前地区不可用',
+  'ai.providers.legacyUnavailableName': '历史服务商配置',
   'ai.providers.field.apiKey': 'API Key',
   'ai.providers.field.baseUrl': 'Base URL',
   'ai.providers.field.textModel': '文本模型',

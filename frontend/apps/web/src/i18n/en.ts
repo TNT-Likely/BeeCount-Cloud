@@ -1037,6 +1037,7 @@ const en = {
   'ai.providers.title': 'Providers',
   'ai.providers.badge.builtin': 'Built-in',
   'ai.providers.badge.unavailable': 'Unavailable in this region',
+  'ai.providers.legacyUnavailableName': 'Legacy provider config',
   'ai.providers.field.apiKey': 'API Key',
   'ai.providers.field.baseUrl': 'Base URL',
   'ai.providers.field.textModel': 'Text model',

@@ -166,7 +166,7 @@ export function CapabilityBindingCard({ config, saving, onSave }: Props) {
                   onValueChange={(v) => void handleChange(scene, v)}
                   disabled={saving || options.length === 0}
                 >
-                  <SelectTrigger className="h-8 w-full text-xs sm:w-[260px]">
+                  <SelectTrigger className="h-8 w-full text-xs sm:w-[280px] [&>span]:truncate">
                     <SelectValue
                       placeholder={
                         options.length === 0

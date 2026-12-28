@@ -1001,6 +1001,7 @@ const zhTW = {
   'ai.providers.title': '服務商',
   'ai.providers.badge.builtin': '內建',
   'ai.providers.badge.unavailable': '目前地區不可用',
+  'ai.providers.legacyUnavailableName': '歷史服務商設定',
   'ai.providers.field.apiKey': 'API Key',
   'ai.providers.field.baseUrl': 'Base URL',
   'ai.providers.field.textModel': '文字模型',

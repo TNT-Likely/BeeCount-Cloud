@@ -183,9 +183,14 @@ function ProviderRow({
     supportedCaps.push(t('ai.editor.providers.cap.speech') as string)
   }
 
-  const glyph = template?.glyph || (provider.name?.trim().slice(0, 1).toUpperCase() || '?')
-  const swatch = template?.swatch || '#ECEFF3'
-  const tint = template?.tint || '#596977'
+  const glyph = unavailable
+    ? '!'
+    : template?.glyph || (provider.name?.trim().slice(0, 1).toUpperCase() || '?')
+  const swatch = unavailable ? '#FEF3C7' : template?.swatch || '#ECEFF3'
+  const tint = unavailable ? '#B45309' : template?.tint || '#596977'
+  const displayName = unavailable
+    ? (t('ai.providers.legacyUnavailableName') as string)
+    : provider.name || '-'
 
   return (
     <div className="flex items-start justify-between gap-3 rounded-lg border border-border/50 bg-card px-4 py-3">
@@ -206,7 +211,7 @@ function ProviderRow({
             ) : (
               <CircleDashed className="h-3.5 w-3.5 text-muted-foreground" />
             )}
-            <span className="truncate text-sm font-semibold">{provider.name || '-'}</span>
+            <span className="truncate text-sm font-semibold">{displayName}</span>
             {provider.isBuiltIn ? (
               <span className="rounded-full border border-border/60 bg-muted px-2 py-0.5 text-[10px] uppercase tracking-wider text-muted-foreground">
                 {t('ai.providers.badge.builtin')}
