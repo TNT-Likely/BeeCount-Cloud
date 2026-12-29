@@ -89,6 +89,9 @@ class UserProfileOut(BaseModel):
     ai_config: dict | None = None
     # 用户主币种,ISO 4217 大写代码(如 CNY / USD / JPY)。None = 未设置。
     primary_currency: str | None = None
+    # GitHub 社区荣誉 JSON 对象（含只读 token、社区荣誉档案与展示偏好），
+    # App / Cloud / Web 双向同步。None = 未设置。
+    github_community: dict | None = None
 
 
 class UserProfilePatchRequest(BaseModel):
@@ -101,6 +104,7 @@ class UserProfilePatchRequest(BaseModel):
     recording_category_sort: Literal["custom", "count", "recent"] | None = None
     ai_config: dict | None = None
     primary_currency: str | None = Field(default=None, pattern=r"^[A-Za-z]{3,8}$")
+    github_community: dict | None = None
 
     @field_validator("display_name")
     @classmethod

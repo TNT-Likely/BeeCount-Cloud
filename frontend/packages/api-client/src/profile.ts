@@ -1,6 +1,11 @@
 import { API_BASE, authedGet, authedPatch, resolveApiUrl } from './http'
 import { extractApiError } from './errors'
-import type { AIConfig, ProfileAppearance, ProfileMe } from './types'
+import type {
+  AIConfig,
+  GitHubCommunitySyncPayload,
+  ProfileAppearance,
+  ProfileMe,
+} from './types'
 
 export async function fetchProfileMe(token: string): Promise<ProfileMe> {
   const profile = await authedGet<ProfileMe>('/profile/me', token)
@@ -25,7 +30,7 @@ export async function patchProfileMe(
     income_is_red?: boolean
     /** 主题色 hex,例如 `#FF9800`。 */
     theme_primary_color?: string
-    /** 外观偏好(header_skin / compact_amount / show_transaction_time)。 */
+    /** 外观偏好(compact_amount / note_display_mode / show_transaction_time，合并透传保留 mobile 皮肤字段)。 */
     appearance?: ProfileAppearance
     /** AI 配置整体替换 —— **整体**替换语义,server 直接覆盖。调用方必须先读
      *  当前 profile.ai_config,merge 后整体推,否则 mobile-only 字段
@@ -34,6 +39,8 @@ export async function patchProfileMe(
     ai_config?: AIConfig | Record<string, any>
     /** 主币种(本位币),资产折算目标。与 mobile prefs `baseCurrency` 同步。 */
     primary_currency?: string
+    /** 跨端同步的 GitHub 社区身份与只读 PAT（传 `{}` 表示全端解绑清空）。 */
+    github_community?: GitHubCommunitySyncPayload
   }
 ): Promise<ProfileMe> {
   const profile = await authedPatch<ProfileMe>('/profile/me', token, payload)

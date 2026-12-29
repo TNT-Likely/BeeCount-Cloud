@@ -298,6 +298,7 @@ export function AppHeader({ onOpenLogs, onOpenAbout }: Props) {
                   display_name: profileMe.display_name ?? null,
                   avatar_url: profileMe.avatar_url ?? null,
                   avatar_version: profileMe.avatar_version ?? null,
+                  github_community: profileMe.github_community ?? null,
                 }}
                 currentSection={currentSection}
                 isAdminUser={isAdmin}

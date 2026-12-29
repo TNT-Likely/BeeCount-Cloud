@@ -34,20 +34,83 @@ export type TwoFARegenerateResponse = {
 }
 
 export type ProfileAppearance = {
-  /** 顶部皮肤 id:'none' | 'aurora' | 'mountains' | … 详见 mobile kHeaderSkins */
+  /** 顶部皮肤 id:'none' | 'aurora' | 'mountains' | … 详见 mobile kHeaderSkins。
+   *  Web 端不渲染皮肤也不提供切换，但更新其他外观字段时必须原样透传保留。 */
   header_skin?: string
   /** 紧凑金额显示(万/亿) */
   compact_amount?: boolean
   /** 交易行是否显示时间 */
   show_transaction_time?: boolean
   /**
-   * 动态皮肤是否播放动效。关掉后皮肤停在各自的静态帧(构图最完整的一刻)。
-   * 存在的理由是功耗 —— 动态皮肤是持续重绘,长时间用会发烫。
-   * web 自身不渲染皮肤,这里只做开关的展示与写回。
+   * 动态皮肤是否播放动效（仅 mobile 使用）。
+   * Web 端不渲染皮肤也不提供开关，更新 appearance 时原样透传保留。
    */
   skin_animation?: boolean
   /** 明细行第一行显示方式:'category'(默认,分类+备注括号) | 'note'(备注优先) */
   note_display_mode?: 'category' | 'note'
+}
+
+/** GitHub API 速率配额快照（与 App `GitHubRateLimit.toJson()` 字段完全对齐）。 */
+export interface GitHubRateLimit {
+  limit: number
+  remaining: number
+  resetAt?: number | null
+}
+
+/** 单个 BeeCount 生态仓库的贡献明细（与 App `GitHubRepoContribution.toJson()` 对齐）。 */
+export interface GitHubRepoContribution {
+  repo: string
+  commits: number
+  mergedPrs: number
+  issues: number
+}
+
+/** 捐赠支持者档位阈值（与 App `GitHubDonationThresholds.toJson()` 对齐）。 */
+export interface GitHubDonationThresholds {
+  supporter: number
+  goldPatron: number
+  hiveGuardian: number
+}
+
+/** 匹配到的捐赠记录（与 App `GitHubDonationInfo.toJson()` 对齐）。 */
+export interface GitHubDonationInfo {
+  amountCny: number
+  displayName?: string | null
+  since?: string | null
+}
+
+/** 完整的 GitHub 社区身份快照（与 App `GitHubCommunityProfile.toJson()` 字段完全对齐）。 */
+export interface GitHubCommunityProfile {
+  login: string
+  displayName?: string | null
+  avatarUrl?: string | null
+  isMaintainer: boolean
+  starredMainRepo: boolean
+  contributions: GitHubRepoContribution[]
+  donation?: GitHubDonationInfo | null
+  donationThresholds: GitHubDonationThresholds
+  rateLimit?: GitHubRateLimit | null
+  fetchedAt: number
+}
+
+/** 社区 UI 奖励展示开关（与 App `GitHubRewardPreferences.toJson()` 字段完全对齐）。 */
+export interface GitHubRewardPreferences {
+  showHaloAndBadge?: boolean
+  showCustomGreeting?: boolean
+  showPosterStamp?: boolean
+}
+
+/**
+ * 跨 App / Web 双向同步的 GitHub 社区身份与只读 PAT 负载。
+ * 传 `{}` 给 `PATCH /profile/me` 表示全端解绑清空。
+ */
+export interface GitHubCommunitySyncPayload {
+  version?: number
+  token?: string | null
+  tokenInvalid?: boolean
+  updatedAt?: number
+  profile?: GitHubCommunityProfile | null
+  prefs?: GitHubRewardPreferences
 }
 
 export type AIProviderProtocol = 'standardChat' | 'zhipu' | 'onDevice'
@@ -143,6 +206,8 @@ export type ProfileMe = {
   ai_config?: Record<string, any> | null
   /** 主币种(本位币),资产折算目标。mobile prefs `baseCurrency` 同步而来。 */
   primary_currency?: string | null
+  /** 跨端同步的 GitHub 社区身份、只读 PAT 与荣誉展示偏好（`{}` / `null` 表示未绑定）。 */
+  github_community?: GitHubCommunitySyncPayload | null
 }
 
 export type WriteCommitMeta = {
