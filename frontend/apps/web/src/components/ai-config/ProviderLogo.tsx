@@ -75,7 +75,6 @@ export function ProviderLogo({
           src={logoPath}
           alt={resolved?.name || provider?.name || ''}
           className={`${IMG_SIZES[size]} object-contain select-none`}
-          loading="lazy"
           decoding="async"
           draggable={false}
           onError={() => setFailed(true)}
