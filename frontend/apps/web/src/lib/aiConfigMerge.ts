@@ -12,6 +12,14 @@
 import type { AICapabilityBinding, AIConfig, AIProvider } from '@beecount/api-client'
 import { BUILTIN_PROVIDER_ID } from '@beecount/api-client'
 
+import {
+  type AIScene,
+  getEffectiveSavedModels,
+  isModelAllowed,
+  isOnDeviceProvider,
+  modelSupportsScene,
+} from './aiProviderTemplates'
+
 /**
  * Merge 当前 ai_config 和增量 patch,返回整体替换用的 snapshot。
  *
@@ -97,6 +105,51 @@ export function applyDeleteFallback(
   fallbackScene('speechProviderId', 'speechModelId')
 
   return { providers: nextProviders, binding: next }
+}
+
+const SCENE_BINDING_KEYS: ReadonlyArray<{
+  scene: AIScene
+  providerKey: 'chatProviderId' | 'textProviderId' | 'visionProviderId' | 'speechProviderId'
+  modelKey: 'chatModelId' | 'textModelId' | 'visionModelId' | 'speechModelId'
+}> = [
+  { scene: 'chat', providerKey: 'chatProviderId', modelKey: 'chatModelId' },
+  { scene: 'text', providerKey: 'textProviderId', modelKey: 'textModelId' },
+  { scene: 'vision', providerKey: 'visionProviderId', modelKey: 'visionModelId' },
+  { scene: 'speech', providerKey: 'speechProviderId', modelKey: 'speechModelId' },
+]
+
+/**
+ * 清理已从对应服务商中删除或不再支持该场景的失效 `*ModelId`，避免保存服务商后
+ * `ai_config.binding` 残留无效模型 ID 导致 Web 与后端解析状态分裂。
+ *
+ * 传入 `targetProviderId` 时仅校验绑定到该服务商的场景，不影响其他服务商（含端侧）。
+ */
+export function pruneStaleSceneBindings(
+  providers: AIProvider[],
+  binding: AICapabilityBinding | null | undefined,
+  targetProviderId?: string,
+): AICapabilityBinding {
+  const next: AICapabilityBinding = { ...(binding ?? {}) }
+  for (const { scene, providerKey, modelKey } of SCENE_BINDING_KEYS) {
+    const modelId = next[modelKey]?.trim()
+    if (!modelId) continue
+    const providerId =
+      next[providerKey]?.trim() || (scene !== 'chat' ? BUILTIN_PROVIDER_ID : '')
+    if (!providerId) continue
+    if (targetProviderId && providerId !== targetProviderId) continue
+    const provider = providers.find((p) => p.id === providerId)
+    if (!provider || isOnDeviceProvider(provider)) continue
+    const stillValid = getEffectiveSavedModels(provider).some(
+      (m) =>
+        m.id === modelId &&
+        isModelAllowed(m.id, m.displayName) &&
+        modelSupportsScene(m, scene),
+    )
+    if (!stillValid) {
+      delete next[modelKey]
+    }
+  }
+  return next
 }
 
 /** 当前 binding 里被指定 providerId 占用的场景名,用于 delete confirm 时显示。 */

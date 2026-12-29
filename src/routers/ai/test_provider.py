@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections import defaultdict, deque
@@ -31,6 +32,7 @@ from ...services.ai.presets import (
     is_model_allowed,
     is_provider_unavailable,
     sanitize_error_message,
+    validate_provider_base_url,
 )
 from ...services.ai.provider_client import _post_chat_adaptive
 from ...services.ai.test_samples import (
@@ -188,7 +190,15 @@ async def test_provider(
             error_message=UNAVAILABLE_PROVIDER_MESSAGE,
         )
 
-    base_url = p.baseUrl.rstrip("/")
+    url_ok, url_err = await asyncio.to_thread(validate_provider_base_url, p.baseUrl)
+    if not url_ok:
+        return TestProviderResponse(
+            success=False,
+            error_code="AI_TEST_NETWORK",
+            error_message=url_err,
+        )
+
+    base_url = p.baseUrl.strip().rstrip("/")
     started = time.monotonic()
     try:
         if cap in ("chat", "text"):
@@ -308,6 +318,7 @@ async def _test_text(
     async with httpx.AsyncClient(
         timeout=15.0,
         verify=get_settings().ai_http_verify_ssl,
+        follow_redirects=False,
     ) as client:
         # 推理模型(kimi-k2.5 等)锁 temperature 或不接受思考参数 → 被拒时自适应摘掉重发
         resp = await _post_chat_adaptive(client, url, headers, payload)
@@ -341,6 +352,7 @@ async def _test_vision(base_url: str, api_key: str, model: str) -> str:
     async with httpx.AsyncClient(
         timeout=20.0,
         verify=get_settings().ai_http_verify_ssl,
+        follow_redirects=False,
     ) as client:
         resp = await _post_chat_adaptive(client, url, headers, payload)
     if resp.status_code >= 400:
@@ -361,6 +373,7 @@ async def _test_speech(base_url: str, api_key: str, model: str) -> str:
     async with httpx.AsyncClient(
         timeout=20.0,
         verify=get_settings().ai_http_verify_ssl,
+        follow_redirects=False,
     ) as client:
         resp = await client.post(
             url,

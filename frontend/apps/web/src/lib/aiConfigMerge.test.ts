@@ -1,6 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-import { applyDeleteFallback, capabilitiesBoundTo, mergeAiConfig } from './aiConfigMerge'
+import {
+  applyDeleteFallback,
+  capabilitiesBoundTo,
+  mergeAiConfig,
+  pruneStaleSceneBindings,
+} from './aiConfigMerge'
+import { MODEL_CATALOG_CACHE_KEY } from '../components/ai-config/ModelDiscoveryDialog'
+import { resolveSavedModelDisplay } from '../components/ai-config/ProviderEditDialog'
+import { clearUserScopedStorage } from '../App'
 
 describe('mergeAiConfig', () => {
   it('returns providers/binding defaults when current and patch are both empty;does NOT default mobile-only fields', () => {
@@ -235,5 +243,143 @@ describe('capabilitiesBoundTo', () => {
     expect(capabilitiesBoundTo(binding, 'a')).toEqual(['chat', 'text', 'vision'])
     expect(capabilitiesBoundTo(binding, 'b')).toEqual(['speech'])
     expect(capabilitiesBoundTo(binding, 'c')).toEqual([])
+  })
+})
+
+describe('pruneStaleSceneBindings', () => {
+  it('prunes deleted or incompatible *ModelId for the updated provider while keeping valid bindings', () => {
+    const providers = [
+      {
+        id: 'ds',
+        name: 'DeepSeek',
+        textModel: 'deepseek-chat',
+        savedModels: [
+          { id: 'deepseek-chat', capabilities: ['text' as const, 'chatTools' as const] },
+          { id: 'vl-only', capabilities: ['vision' as const] },
+        ],
+      },
+      {
+        id: 'sf',
+        name: '硅基流动',
+        savedModels: [
+          { id: 'FunAudioLLM/SenseVoiceSmall', capabilities: ['speech' as const] },
+        ],
+      },
+    ]
+    const binding = {
+      chatProviderId: 'ds',
+      chatModelId: 'deepseek-reasoner', // deleted from ds
+      textProviderId: 'ds',
+      textModelId: 'vl-only', // exists on ds, but no longer supports text
+      visionProviderId: 'ds',
+      visionModelId: 'vl-only', // valid
+      speechProviderId: 'sf',
+      speechModelId: 'removed-speech', // on sf, should stay when scoped to ds
+    }
+
+    const scoped = pruneStaleSceneBindings(providers, binding, 'ds')
+    expect(scoped.chatProviderId).toBe('ds')
+    expect(scoped.chatModelId).toBeUndefined()
+    expect(scoped.textProviderId).toBe('ds')
+    expect(scoped.textModelId).toBeUndefined()
+    expect(scoped.visionProviderId).toBe('ds')
+    expect(scoped.visionModelId).toBe('vl-only')
+    expect(scoped.speechProviderId).toBe('sf')
+    expect(scoped.speechModelId).toBe('removed-speech')
+
+    const allPruned = pruneStaleSceneBindings(providers, binding)
+    expect(allPruned.speechModelId).toBeUndefined()
+  })
+
+  it('does not prune on-device provider bindings and handles implicit built-in provider', () => {
+    const providers = [
+      {
+        id: 'zhipu_glm',
+        name: '智谱GLM',
+        isBuiltIn: true,
+        textModel: 'glm-4-flash',
+        savedModels: [{ id: 'glm-4-flash', capabilities: ['text' as const, 'chatTools' as const] }],
+      },
+      {
+        id: 'beecount_on_device',
+        name: 'BeeCount',
+        protocol: 'onDevice' as const,
+      },
+    ]
+    const binding = {
+      chatProviderId: 'beecount_on_device',
+      chatModelId: 'local-4b',
+      textModelId: 'glm-4.5-flash', // implicit zhipu_glm, deleted from zhipu_glm
+    }
+    const next = pruneStaleSceneBindings(providers, binding)
+    expect(next.chatModelId).toBe('local-4b')
+    expect(next.textModelId).toBeUndefined()
+  })
+})
+
+describe('clearUserScopedStorage', () => {
+  it('clears MODEL_CATALOG_CACHE_KEY and user-scoped keys while keeping global prefs', () => {
+    const store = new Map<string, string>([
+      [MODEL_CATALOG_CACHE_KEY, '{"ds:https://api.deepseek.com":{"models":[]}}'],
+      ['beecount.active-ledger.u1', 'ledger-1'],
+      ['beecount:web:txFilter:v1:u1:ledger-1', '{}'],
+      ['beecount.theme', 'dark'],
+    ])
+    vi.stubGlobal('window', {
+      localStorage: {
+        get length() {
+          return store.size
+        },
+        key: (index: number) => Array.from(store.keys())[index] ?? null,
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          store.set(key, value)
+        },
+        removeItem: (key: string) => {
+          store.delete(key)
+        },
+      },
+    })
+    try {
+      clearUserScopedStorage('u1')
+      expect(store.has(MODEL_CATALOG_CACHE_KEY)).toBe(false)
+      expect(store.has('beecount.active-ledger.u1')).toBe(false)
+      expect(store.has('beecount:web:txFilter:v1:u1:ledger-1')).toBe(false)
+      expect(store.get('beecount.theme')).toBe('dark')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
+describe('resolveSavedModelDisplay', () => {
+  it('masks disallowed models with neutral placeholder and hides raw id', () => {
+    const blockedId = ['g', 'pt-', 'oss-120b'].join('')
+    const blockedName = ['O', 'pen', 'AI Proxy'].join('')
+    const placeholder = '历史服务商配置'
+
+    expect(
+      resolveSavedModelDisplay({ id: blockedId, displayName: blockedName }, placeholder),
+    ).toEqual({
+      label: placeholder,
+      subId: null,
+      disallowed: true,
+    })
+
+    expect(
+      resolveSavedModelDisplay({ id: 'safe-alias', displayName: blockedName }, placeholder),
+    ).toEqual({
+      label: placeholder,
+      subId: null,
+      disallowed: true,
+    })
+
+    expect(
+      resolveSavedModelDisplay({ id: 'deepseek-chat', displayName: 'DeepSeek Chat' }, placeholder),
+    ).toEqual({
+      label: 'DeepSeek Chat',
+      subId: 'deepseek-chat',
+      disallowed: false,
+    })
   })
 })

@@ -7,12 +7,12 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
 from collections import defaultdict, deque
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -29,6 +29,7 @@ from ...services.ai.presets import (
     is_disallowed_endpoint,
     normalize_discovered_model,
     sanitize_error_message,
+    validate_provider_base_url,
 )
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,7 @@ _RATE_LIMIT_WINDOW_S = 60.0
 _RATE_LIMIT_MAX = 30
 _MAX_DISCOVERY_PAGES = 5
 _DISCOVERY_TIMEOUT_S = 15.0
+_MAX_UPSTREAM_ERROR_LEN = 160
 
 
 class DiscoverModelsRequest(BaseModel):
@@ -80,6 +82,38 @@ def _map_status_error(status_code: int) -> tuple[str, bool]:
     if status_code in (404, 405, 501):
         return ("AI_DISCOVER_UNSUPPORTED", False)
     return ("AI_DISCOVER_UNKNOWN", True)
+
+
+def _format_upstream_error(status_code: int, body: str) -> str:
+    """仅回传脱敏状态码或解析出的 JSON error.message 摘要（<=160 字符），不透传非 JSON/HTML 原文。"""
+    detail = ""
+    if body:
+        try:
+            parsed = json.loads(body)
+        except (ValueError, TypeError):
+            parsed = None
+        if isinstance(parsed, dict):
+            err = parsed.get("error")
+            raw_detail: Any = None
+            if isinstance(err, dict):
+                raw_detail = _first_non_empty(
+                    [err.get("message"), err.get("msg"), err.get("detail")]
+                )
+            elif isinstance(err, str) and err.strip():
+                raw_detail = err.strip()
+            else:
+                raw_detail = _first_non_empty(
+                    [parsed.get("message"), parsed.get("msg"), parsed.get("detail")]
+                )
+            if isinstance(raw_detail, str):
+                detail = " ".join(raw_detail.split())
+
+    if detail:
+        sanitized = sanitize_error_message(detail)
+        summary = f"HTTP {status_code}: {sanitized}" if sanitized else f"HTTP {status_code}"
+    else:
+        summary = f"HTTP {status_code}"
+    return summary[:_MAX_UPSTREAM_ERROR_LEN]
 
 
 def _first_non_empty(values: list[Any]) -> Any:
@@ -219,12 +253,12 @@ async def discover_models(
             error_message=UNAVAILABLE_PROVIDER_MESSAGE,
         )
 
-    parsed = urlparse(base_url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    url_ok, url_err = await asyncio.to_thread(validate_provider_base_url, base_url)
+    if not url_ok:
         return DiscoverModelsResponse(
             success=False,
             error_code="AI_DISCOVER_NETWORK",
-            error_message="invalid baseUrl scheme",
+            error_message=url_err,
         )
 
     normalized_base = base_url.rstrip("/")
@@ -243,6 +277,7 @@ async def discover_models(
         async with httpx.AsyncClient(
             timeout=_DISCOVERY_TIMEOUT_S,
             verify=get_settings().ai_http_verify_ssl,
+            follow_redirects=False,
         ) as client:
             for _ in range(_MAX_DISCOVERY_PAGES):
                 if query_params:
@@ -262,9 +297,7 @@ async def discover_models(
                     return DiscoverModelsResponse(
                         success=False,
                         error_code=err_code,
-                        error_message=sanitize_error_message(
-                            f"{resp.status_code}: {resp.text[:200]}"
-                        ),
+                        error_message=_format_upstream_error(resp.status_code, resp.text),
                         latency_ms=latency,
                         list_supported=list_supported,
                     )

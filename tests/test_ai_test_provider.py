@@ -521,6 +521,15 @@ def test_reasoning_content_preview_fallback():
             "capability": "chat",
             "model": "gpt-4o",
         },
+        {
+            "provider": {
+                "apiKey": "sk-x",
+                "baseUrl": "https://example.com/v1",
+                "textModel": "qwen-plus",
+            },
+            "capability": "chat",
+            "model": "gpt-oss-120b",
+        },
     ],
 )
 def test_domestic_compliance_blocks_without_network_call(payload):
@@ -587,5 +596,116 @@ def test_upstream_error_message_sanitizes_disallowed_brands():
         assert body["success"] is False
         assert body["error_code"] == "AI_TEST_AUTH"
         assert not excluded_re.search(body["error_message"] or ""), body["error_message"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "ftp://example.com/v1",
+        "https://example.com/v1?x=1",
+        "https://example.com/v1?",
+        "https://example.com/v1#frag",
+        "https://user:pass@example.com/v1",
+        "http://169.254.169.254/latest/meta-data",
+        "http://100.100.100.200/latest/meta-data",
+        "http://[fd00:ec2::254]/latest/meta-data",
+        "http://[fe80::1]/v1",
+        "http://0.0.0.0:8000/v1",
+        "http://[::]:8000/v1",
+    ],
+)
+def test_provider_blocks_url_injection_and_metadata_ssrf_without_network(bad_url):
+    called = False
+
+    async def fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("network request must not be issued")
+
+    client = _make_client()
+    try:
+        token = _register_and_login(client, "tp-ssrf@test.com")
+        with patch("httpx.AsyncClient.post", fail_if_called):
+            r = client.post(
+                "/api/v1/ai/test-provider",
+                json={
+                    "provider": {
+                        "apiKey": "sk-x",
+                        "baseUrl": bad_url,
+                        "textModel": "qwen-plus",
+                    },
+                    "capability": "text",
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["success"] is False
+        assert body["error_code"] == "AI_TEST_NETWORK"
+        assert called is False
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_provider_blocks_dns_rebinding_to_metadata_and_allows_loopback():
+    called = False
+
+    async def fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("network request must not be issued")
+
+    async def fake_local_post(self, url, **_):
+        assert url == "http://127.0.0.1:11434/v1/chat/completions"
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "hello local"}}]},
+        )
+
+    client = _make_client()
+    try:
+        token = _register_and_login(client, "tp-dns-ssrf@test.com")
+        with (
+            patch(
+                "src.services.ai.presets.socket.getaddrinfo",
+                return_value=[(2, 1, 6, "", ("169.254.169.254", 443))],
+            ),
+            patch("httpx.AsyncClient.post", fail_if_called),
+        ):
+            r_blocked = client.post(
+                "/api/v1/ai/test-provider",
+                json={
+                    "provider": {
+                        "apiKey": "sk-x",
+                        "baseUrl": "https://rebind.example.test/v1",
+                        "textModel": "qwen-plus",
+                    },
+                    "capability": "text",
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert r_blocked.status_code == 200
+        assert r_blocked.json()["success"] is False
+        assert r_blocked.json()["error_code"] == "AI_TEST_NETWORK"
+        assert called is False
+
+        with patch("httpx.AsyncClient.post", fake_local_post):
+            r_local = client.post(
+                "/api/v1/ai/test-provider",
+                json={
+                    "provider": {
+                        "apiKey": "sk-local",
+                        "baseUrl": "http://127.0.0.1:11434/v1",
+                        "textModel": "qwen3:8b",
+                    },
+                    "capability": "text",
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert r_local.status_code == 200
+        assert r_local.json()["success"] is True
+        assert r_local.json()["preview"] == "hello local"
     finally:
         app.dependency_overrides.clear()

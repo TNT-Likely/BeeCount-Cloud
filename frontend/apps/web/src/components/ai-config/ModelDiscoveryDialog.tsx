@@ -36,7 +36,7 @@ import {
 
 import { formatTestErrorMessage, ProviderTestButton } from './ProviderTestButton'
 
-const MODEL_CATALOG_CACHE_KEY = 'beecount_ai_model_catalog_cache_v1'
+export const MODEL_CATALOG_CACHE_KEY = 'beecount_ai_model_catalog_cache_v1'
 
 type FilterKind = 'all' | 'text' | 'vision' | 'speech' | 'thinking'
 

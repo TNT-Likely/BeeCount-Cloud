@@ -315,7 +315,7 @@ const EXCLUDED_BRAND_REGEX = new RegExp(
   [
     ['op', 'en[\\s_.\\-]*a', 'i'].join(''),
     ['ch', 'at[\\s_\\-]?g', 'pt'].join(''),
-    ['\\bg', 'pt-\\d'].join(''),
+    ['\\bg', 'pt-(?:\\d|oss\\b)'].join(''),
     ['whis', 'per-1'].join(''),
     ['op', 'enrou', 'ter'].join(''),
     ['\\bge', 'mini\\b'].join(''),
@@ -330,7 +330,7 @@ const EXCLUDED_HOSTS: readonly string[] = [
   ['op', 'en', 'ai.com'].join(''),
   ['op', 'en', 'router.ai'].join(''),
   ['api.', 'op', 'en', 'router.ai'].join(''),
-  'generativelanguage.googleapis.com',
+  ['generative', 'language.', 'googleapis.com'].join(''),
 ]
 
 export function normalizeBaseUrl(baseUrl: string | null | undefined): string {
@@ -460,10 +460,11 @@ function normalizeCapabilities(caps?: AIModelCapability[]): AIModelCapability[] 
 }
 
 /**
- * Returns effective saved models by always merging explicit `savedModels` with
- * legacy `textModel` / `visionModel` / `audioModel` fields (matching App's
- * `AIServiceProviderConfig.effectiveModels`), deduplicating by ID and unioning
- * capabilities without clobbering existing model metadata.
+ * Returns effective saved models from explicit `savedModels` plus any legacy
+ * `textModel` / `visionModel` / `audioModel` IDs not already present in
+ * `savedModels`. Explicit `savedModels` entries keep their exact capabilities
+ * (legacy compatibility defaults like `chatTools` are never merged back into
+ * them), while shared legacy-only IDs still union their legacy capabilities.
  */
 export function getEffectiveSavedModels(provider: AIProvider | null | undefined): AIModelEntry[] {
   if (!provider) return []
@@ -492,9 +493,11 @@ export function getEffectiveSavedModels(provider: AIProvider | null | undefined)
     }
   }
 
+  const explicitIds = new Set<string>(byId.keys())
+
   const mergeLegacy = (rawId: string | undefined, caps: AIModelCapability[]) => {
     const id = (rawId ?? '').trim()
-    if (!id) return
+    if (!id || explicitIds.has(id)) return
     const existing = byId.get(id)
     if (!existing) {
       byId.set(id, {

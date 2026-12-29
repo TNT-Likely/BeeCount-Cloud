@@ -6,7 +6,9 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import re
+import socket
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -192,7 +194,7 @@ _URL_TEMPLATE_HINTS: tuple[tuple[str, AIProviderTemplate], ...] = (
 # ── 国内合规校验与错误信息脱敏 ────────────────────────────────────────────
 
 _EXCLUDED_BRAND_RE = re.compile(
-    r"open[\s_.\-]*ai|chat[\s_\-]?gpt|\bgpt-\d|whisper-1|openrouter|\bgemini\b",
+    r"open[\s_.\-]*ai|chat[\s_\-]?gpt|\bgpt-(?:\d|oss\b)|whisper-1|openrouter|\bgemini\b",
     re.IGNORECASE,
 )
 
@@ -290,6 +292,110 @@ def sanitize_error_message(text: str | None) -> str:
     return cleaned
 
 
+# ── baseUrl 注入与云元数据 SSRF 校验 ──────────────────────────────────────
+
+_BLOCKED_METADATA_HOSTS: frozenset[str] = frozenset(
+    {
+        "metadata.google.internal",
+        "metadata.goog",
+    }
+)
+
+_BLOCKED_IP_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
+    ipaddress.ip_network("169.254.0.0/16"),     # AWS/GCP/Azure link-local & metadata
+    ipaddress.ip_network("100.100.100.200/32"),  # 阿里云 ECS 元数据
+    ipaddress.ip_network("0.0.0.0/32"),         # IPv4 未指定地址
+    ipaddress.ip_network("fe80::/10"),          # IPv6 link-local
+    ipaddress.ip_network("fd00:ec2::254/128"),  # AWS IPv6 metadata
+    ipaddress.ip_network("::/128"),             # IPv6 未指定地址
+)
+
+
+def _is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [ip_obj]
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        candidates.append(ip_obj.ipv4_mapped)
+    for addr in candidates:
+        if any(addr in net for net in _BLOCKED_IP_NETWORKS):
+            return True
+    return False
+
+
+def validate_provider_base_url(base_url: str | None) -> tuple[bool, str]:
+    """严格校验上游服务商 baseUrl，拒绝 query/fragment/凭证注入与云元数据 SSRF。
+
+    保留 127.0.0.1 / localhost / ::1 与常规私有 LAN 地址可用，避免影响自托管
+    Ollama/vLLM 与本机隔离 QA 回环桩。
+    """
+    trimmed = (base_url or "").strip()
+    if not trimmed:
+        return (False, "baseUrl is empty")
+    if any(ch.isspace() or ord(ch) < 0x20 for ch in trimmed):
+        return (False, "baseUrl contains invalid characters")
+    if "?" in trimmed or "#" in trimmed:
+        return (False, "baseUrl must not include query or fragment")
+
+    try:
+        parsed = urlparse(trimmed)
+    except ValueError:
+        return (False, "invalid baseUrl")
+
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return (False, "invalid baseUrl scheme")
+    if parsed.params:
+        return (False, "baseUrl must not include path parameters")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return (False, "baseUrl must not include credentials")
+    if parsed.query or parsed.fragment:
+        return (False, "baseUrl must not include query or fragment")
+
+    try:
+        port = parsed.port
+    except ValueError:
+        return (False, "invalid baseUrl port")
+
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname:
+        return (False, "invalid baseUrl host")
+
+    host_no_zone = hostname.split("%", 1)[0]
+    try:
+        ip_obj = ipaddress.ip_address(host_no_zone)
+    except ValueError:
+        ip_obj = None
+
+    if ip_obj is not None:
+        if _is_blocked_ip(ip_obj):
+            return (False, "baseUrl host is not allowed")
+        return (True, "")
+
+    canonical_host = host_no_zone.rstrip(".")
+    if not canonical_host:
+        return (False, "invalid baseUrl host")
+    if canonical_host in _BLOCKED_METADATA_HOSTS:
+        return (False, "baseUrl host is not allowed")
+
+    resolve_port = port or (443 if parsed.scheme == "https" else 80)
+    try:
+        addr_infos = socket.getaddrinfo(canonical_host, resolve_port, type=socket.SOCK_STREAM)
+    except OSError:
+        return (True, "")
+
+    for info in addr_infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        raw_ip = str(sockaddr[0]).split("%", 1)[0]
+        try:
+            resolved_ip = ipaddress.ip_address(raw_ip)
+        except ValueError:
+            continue
+        if _is_blocked_ip(resolved_ip):
+            return (False, "baseUrl host is not allowed")
+
+    return (True, "")
+
+
 # ── 模板 / 协议 / 思考参数辅助 ────────────────────────────────────────────
 
 
@@ -374,6 +480,61 @@ def find_saved_model(
     return None
 
 
+def _legacy_model_key_for_kind(kind: str) -> str:
+    if kind in ("chat", "text"):
+        return "textModel"
+    if kind == "vision":
+        return "visionModel"
+    if kind == "speech":
+        return "audioModel"
+    raise ValueError(f"unsupported provider kind: {kind!r}")
+
+
+def _saved_model_supports_kind(entry: dict[str, Any], kind: str) -> bool:
+    raw_caps = entry.get("capabilities")
+    caps: set[str] = set()
+    if isinstance(raw_caps, list):
+        caps = {str(c).strip() for c in raw_caps if isinstance(c, str) and c.strip()}
+    if not caps:
+        caps = {"text"}
+    if kind in ("chat", "text"):
+        return "text" in caps or "chatTools" in caps
+    if kind == "vision":
+        return "vision" in caps
+    if kind == "speech":
+        return "speech" in caps
+    return False
+
+
+def _has_saved_models(provider_dict: dict[str, Any] | None) -> bool:
+    if not isinstance(provider_dict, dict):
+        return False
+    saved = provider_dict.get("savedModels")
+    if not isinstance(saved, list):
+        return False
+    return any(isinstance(entry, dict) and str(entry.get("id") or "").strip() for entry in saved)
+
+
+def provider_has_model_for_kind(
+    provider_dict: dict[str, Any] | None,
+    model_id: str,
+    kind: str,
+) -> bool:
+    """判断 provider 是否仍包含指定模型且支持当前场景(chat/text/vision/speech)。"""
+    if not isinstance(provider_dict, dict):
+        return False
+    target = (model_id or "").strip()
+    if not target:
+        return False
+    saved_entry = find_saved_model(provider_dict, target)
+    if saved_entry is not None:
+        dname = str(saved_entry.get("displayName") or "").strip()
+        return is_model_allowed(target, dname) and _saved_model_supports_kind(saved_entry, kind)
+    legacy_key = _legacy_model_key_for_kind(kind)
+    legacy_model = str(provider_dict.get(legacy_key) or "").strip()
+    return legacy_model == target and is_model_allowed(target)
+
+
 def first_saved_model_for_kind(
     provider_dict: dict[str, Any] | None,
     kind: str,
@@ -393,19 +554,41 @@ def first_saved_model_for_kind(
         dname = str(entry.get("displayName") or "").strip()
         if not is_model_allowed(mid, dname):
             continue
-        raw_caps = entry.get("capabilities")
-        caps: set[str] = set()
-        if isinstance(raw_caps, list):
-            caps = {str(c).strip() for c in raw_caps if isinstance(c, str) and c.strip()}
-        if not caps:
-            caps = {"text"}
-        if kind in ("chat", "text") and ("text" in caps or "chatTools" in caps):
-            return mid
-        if kind == "vision" and "vision" in caps:
-            return mid
-        if kind == "speech" and "speech" in caps:
+        if _saved_model_supports_kind(entry, kind):
             return mid
     return ""
+
+
+def resolve_model_for_kind(
+    provider_dict: dict[str, Any] | None,
+    kind: str,
+    preferred_model_id: str = "",
+) -> str:
+    """为指定场景解析实际生效模型，对齐 App (`modelIdForScene`) 与 Web (`resolveActiveSceneSelection`)。
+
+    - 若 preferred_model_id 非空且仍存在于 provider 的 savedModels（支持该 kind）或对应旧主字段，则采用；
+    - 若 provider 存在非空 savedModels 或对应旧主字段，但 preferred_model_id 已失效/不支持该场景，
+      则忽略失效绑定并回退至对应旧主字段或 savedModels 中首个支持该场景的合规模型；
+    - 若 provider 既无非空 savedModels 也无对应旧主字段，仍兼容旧行为沿用 preferred_model_id。
+    """
+    if not isinstance(provider_dict, dict):
+        return ""
+    legacy_key = _legacy_model_key_for_kind(kind)
+    legacy_model = str(provider_dict.get(legacy_key) or "").strip()
+    preferred = (preferred_model_id or "").strip()
+
+    if preferred:
+        if provider_has_model_for_kind(provider_dict, preferred, kind):
+            return preferred
+        if not _has_saved_models(provider_dict) and not legacy_model:
+            return preferred
+
+    if legacy_model:
+        saved_legacy = find_saved_model(provider_dict, legacy_model)
+        if saved_legacy is None or _saved_model_supports_kind(saved_legacy, kind):
+            return legacy_model
+
+    return first_saved_model_for_kind(provider_dict, kind)
 
 
 def _normalize_efforts(raw: Any) -> tuple[str, ...]:

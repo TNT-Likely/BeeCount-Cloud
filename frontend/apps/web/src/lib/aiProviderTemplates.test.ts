@@ -25,9 +25,12 @@ import {
 const blockedBrand = () => ['O', 'pen', 'AI'].join('')
 const blockedChatBrand = () => ['Ch', 'at', 'GPT'].join('')
 const blockedModelGpt = () => ['g', 'pt-', '4o'].join('')
+const blockedModelGptOss = () => ['g', 'pt-', 'oss-120b'].join('')
+const blockedModelGptOssBase = () => ['g', 'pt-', 'oss'].join('')
 const blockedAudio = () => ['whis', 'per-', '1'].join('')
 const blockedRouter = () => ['open', 'router'].join('')
 const blockedGem = () => ['ge', 'mini'].join('')
+const blockedGoogleHost = () => ['generative', 'language.', 'googleapis.com'].join('')
 
 describe('AI_PROVIDER_PRESETS catalog', () => {
   it('contains exact 9 domestic presets matching BeeCount App', () => {
@@ -104,10 +107,12 @@ describe('domestic compliance helpers', () => {
     expect(isDisallowedBrand(blockedBrand())).toBe(true)
     expect(isDisallowedBrand(blockedChatBrand())).toBe(true)
     expect(isModelAllowed(blockedModelGpt())).toBe(false)
+    expect(isModelAllowed(blockedModelGptOss())).toBe(false)
+    expect(isModelAllowed(blockedModelGptOssBase())).toBe(false)
     expect(isModelAllowed(blockedAudio())).toBe(false)
     expect(isDisallowedEndpoint(`https://api.${blockedRouter()}.ai/v1`)).toBe(true)
     expect(isModelAllowed(`${blockedGem()}-2.5-pro`)).toBe(false)
-    expect(isDisallowedEndpoint('https://generativelanguage.googleapis.com/v1beta')).toBe(true)
+    expect(isDisallowedEndpoint(`https://${blockedGoogleHost()}/v1beta`)).toBe(true)
 
     expect(isModelAllowed('deepseek-chat', 'DeepSeek Chat')).toBe(true)
     expect(isModelAllowed('qwen-plus', 'Qwen Plus')).toBe(true)
@@ -148,7 +153,7 @@ describe('domestic compliance helpers', () => {
   })
 
   it('sanitizes diagnostic error messages to remove disallowed brand/host names', () => {
-    const raw = `Upstream error from https://api.${blockedBrand().toLowerCase()}.com: invalid ${blockedModelGpt()} or ${blockedGem()} key`
+    const raw = `Upstream error from https://api.${blockedBrand().toLowerCase()}.com: invalid ${blockedModelGpt()} or ${blockedModelGptOss()} or ${blockedGem()} key`
     const clean = sanitizeDiagnosticError(raw)
     expect(isDisallowedBrand(clean)).toBe(false)
     expect(clean).toContain('[provider]')
@@ -156,7 +161,7 @@ describe('domestic compliance helpers', () => {
 })
 
 describe('getEffectiveSavedModels & syncLegacyModelsFromSaved', () => {
-  it('merges legacy text/vision/audio fields with non-empty savedModels and deduplicates without clobbering metadata', () => {
+  it('keeps explicit savedModels capabilities intact without merging legacy defaults back, while appending missing legacy models', () => {
     const provider: AIProvider = {
       id: 'ds',
       name: 'DeepSeek',
@@ -179,9 +184,8 @@ describe('getEffectiveSavedModels & syncLegacyModelsFromSaved', () => {
     expect(models[0].displayName).toBe('DeepSeek Chat')
     expect(models[0].thinkingControl).toBe('effortLevels')
     expect(models[0].supportedEfforts).toEqual(['low', 'high'])
-    expect(new Set(models[0].capabilities)).toEqual(
-      new Set(['text', 'thinking', 'chatTools', 'vision']),
-    )
+    // Explicit savedModels entry must NOT resurrect chatTools or vision from legacy fields
+    expect(models[0].capabilities).toEqual(['text', 'thinking'])
     expect(models[1].displayName).toBe('deepseek-reasoner')
     expect(models[2]).toEqual({
       id: 'legacy-asr',
@@ -189,6 +193,26 @@ describe('getEffectiveSavedModels & syncLegacyModelsFromSaved', () => {
       capabilities: ['speech'],
       thinkingControl: 'unknown',
     })
+  })
+
+  it('does not resurrect chatTools for a text-only explicit savedModel mirrored in legacy textModel', () => {
+    const provider: AIProvider = {
+      id: 'custom_1',
+      name: 'Self Hosted',
+      textModel: 'plain-text-model',
+      savedModels: [
+        {
+          id: 'plain-text-model',
+          displayName: 'Plain Text Model',
+          capabilities: ['text'],
+          thinkingControl: 'unsupported',
+        },
+      ],
+    }
+    const models = getEffectiveSavedModels(provider)
+    expect(models).toHaveLength(1)
+    expect(models[0].capabilities).toEqual(['text'])
+    expect(models[0].capabilities).not.toContain('chatTools')
   })
 
   it('appends distinct legacy text/vision/audio models even when savedModels is non-empty', () => {

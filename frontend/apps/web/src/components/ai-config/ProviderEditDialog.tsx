@@ -574,6 +574,14 @@ export function ProviderEditDialog({
               ) : (
                 <div className="max-h-[280px] space-y-1.5 overflow-y-auto pr-0.5">
                   {savedModels.map((model) => {
+                    const {
+                      label: visibleModelLabel,
+                      subId: visibleModelSubId,
+                      disallowed: modelDisallowed,
+                    } = resolveSavedModelDisplay(
+                      model,
+                      t('ai.providers.legacyUnavailableName') as string,
+                    )
                     const thinkingInfo = inferThinkingControl(draftProvider, model.id)
                     const hasThinking =
                       Boolean(model.capabilities?.includes('thinking')) ||
@@ -592,8 +600,13 @@ export function ProviderEditDialog({
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1">
                               <span className="truncate text-xs font-medium text-foreground">
-                                {model.displayName || model.id}
+                                {visibleModelLabel}
                               </span>
+                              {modelDisallowed ? (
+                                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                                  {t('ai.providers.badge.unavailable')}
+                                </span>
+                              ) : null}
                               {modelSupportsScene(model, 'text') ? (
                                 <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
                                   {t('ai.editor.providers.cap.text')}
@@ -618,9 +631,9 @@ export function ProviderEditDialog({
                                 </span>
                               ) : null}
                             </div>
-                            {model.displayName && model.displayName !== model.id ? (
+                            {visibleModelSubId ? (
                               <p className="truncate font-mono text-[10px] text-muted-foreground">
-                                {model.id}
+                                {visibleModelSubId}
                               </p>
                             ) : null}
                           </div>
@@ -630,7 +643,7 @@ export function ProviderEditDialog({
                               provider={draftProvider}
                               capability={primaryCapabilityForModel(model)}
                               model={model.id}
-                              disabled={saving || unavailable || !hasCredentials}
+                              disabled={saving || unavailable || modelDisallowed || !hasCredentials}
                               busy={runAllStatus === 'running'}
                               externalStatus={resolveModelTestStatus(
                                 testRes,
@@ -710,6 +723,19 @@ function Field({
       {children}
     </div>
   )
+}
+
+export function resolveSavedModelDisplay(
+  model: Pick<AIModelEntry, 'id' | 'displayName'>,
+  unavailableLabel: string,
+): { label: string; subId: string | null; disallowed: boolean } {
+  const disallowed = !isModelAllowed(model.id, model.displayName)
+  if (disallowed) {
+    return { label: unavailableLabel, subId: null, disallowed: true }
+  }
+  const label = model.displayName || model.id
+  const subId = model.displayName && model.displayName !== model.id ? model.id : null
+  return { label, subId, disallowed: false }
 }
 
 function resolveModelTestStatus(

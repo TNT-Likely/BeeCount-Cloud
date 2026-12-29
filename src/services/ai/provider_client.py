@@ -52,10 +52,10 @@ from .presets import (
     VALID_THINKING_MODES,
     build_thinking_params,
     find_saved_model,
-    first_saved_model_for_kind,
     infer_thinking_control,
     is_model_allowed,
     is_provider_unavailable,
+    resolve_model_for_kind,
     resolve_protocol,
     resolve_template,
     sanitize_error_message,
@@ -238,11 +238,7 @@ def _resolve_provider_by_kind(
 
     api_key = _clean_str(matched.get("apiKey"))
     base_url = _clean_str(matched.get("baseUrl"))
-    model = (
-        bound_model_id
-        or _clean_str(matched.get(legacy_model_key))
-        or first_saved_model_for_kind(matched, kind)
-    )
+    model = resolve_model_for_kind(matched, kind, preferred_model_id=bound_model_id)
 
     if not api_key:
         raise not_found_exc(f"provider {provider_id!r} apiKey empty")

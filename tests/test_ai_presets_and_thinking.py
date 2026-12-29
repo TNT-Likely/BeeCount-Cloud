@@ -28,9 +28,12 @@ from src.services.ai.presets import (
     is_model_allowed,
     is_provider_unavailable,
     normalize_discovered_model,
+    provider_has_model_for_kind,
+    resolve_model_for_kind,
     resolve_template,
     sanitize_error_message,
     thinking_wire_style_for,
+    validate_provider_base_url,
 )
 from src.services.ai.provider_client import (
     ChatProviderConfig,
@@ -46,7 +49,7 @@ from src.services.ai.provider_client import (
 )
 
 _EXCLUDED_RE = re.compile(
-    r"open[\s_.\-]*ai|chat[\s_\-]?gpt|\bgpt-\d|whisper-1|openrouter|\bgemini\b|generativelanguage\.googleapis\.com",
+    r"open[\s_.\-]*ai|chat[\s_\-]?gpt|\bgpt-(?:\d|oss\b)|whisper-1|openrouter|\bgemini\b|generativelanguage\.googleapis\.com",
     re.IGNORECASE,
 )
 
@@ -132,6 +135,9 @@ def test_domestic_compliance_helpers():
     assert is_model_allowed("deepseek-chat") is True
     assert is_model_allowed("qwen-plus", "通义千问 Plus") is True
     assert is_model_allowed("gpt-4o") is False
+    assert is_model_allowed("gpt-oss") is False
+    assert is_model_allowed("gpt-oss-120b") is False
+    assert is_model_allowed("custom/GPT-OSS-20B") is False
     assert is_model_allowed("whisper-1") is False
     assert is_model_allowed("gemini-2.5-flash") is False
     assert is_model_allowed("safe-id", "OpenAI Mirror") is False
@@ -156,7 +162,7 @@ def test_domestic_compliance_helpers():
     ) is True
 
     sanitized = sanitize_error_message(
-        "Failed calling https://generativelanguage.googleapis.com and api.openai.com for gpt-4o / Gemini / OpenRouter"
+        "Failed calling https://generativelanguage.googleapis.com and api.openai.com for gpt-4o / gpt-oss-120b / Gemini / OpenRouter"
     )
     assert not _EXCLUDED_RE.search(sanitized), sanitized
 
@@ -817,3 +823,137 @@ def test_call_chat_json_sanitizes_upstream_error_message():
         with pytest.raises(ChatProviderError) as exc_info:
             asyncio.run(call_chat_json(config=cfg, messages=[{"role": "user", "content": "hi"}]))
     assert not _EXCLUDED_RE.search(str(exc_info.value)), str(exc_info.value)
+
+
+# ── 6. 失效绑定模型回退与 URL 校验 ───────────────────────────────────────
+
+
+def test_stale_bound_model_falls_back_to_active_provider_models():
+    """删除或替换 savedModels 中已绑定模型后，后端忽略失效 *ModelId 并回退，避免状态分裂。"""
+    user = SimpleNamespace(id="u-1")
+    provider_ds = {
+        "id": "ds",
+        "apiKey": "sk-ds",
+        "baseUrl": "https://api.deepseek.com",
+        "textModel": "deepseek-chat",
+        "savedModels": [
+            {"id": "deepseek-chat", "capabilities": ["text", "chatTools", "thinking"]},
+            {"id": "qwen-vl-plus", "capabilities": ["vision"]},
+        ],
+    }
+
+    assert provider_has_model_for_kind(provider_ds, "deepseek-chat", "chat") is True
+    assert provider_has_model_for_kind(provider_ds, "deepseek-reasoner", "chat") is False
+    assert provider_has_model_for_kind(provider_ds, "qwen-vl-plus", "text") is False
+    assert provider_has_model_for_kind(provider_ds, "qwen-vl-plus", "vision") is True
+
+    # 1) chatModelId 已被删除 → 回退至 textModel / savedModels 首个文本模型
+    assert resolve_model_for_kind(provider_ds, "chat", "deepseek-reasoner") == "deepseek-chat"
+    # 2) textModelId 指向仅支持 vision 的模型 → 回退至 deepseek-chat
+    assert resolve_model_for_kind(provider_ds, "text", "qwen-vl-plus") == "deepseek-chat"
+    # 3) visionModelId 已被删除 → 回退至 savedModels 首个 vision 模型
+    assert resolve_model_for_kind(provider_ds, "vision", "deleted-vl") == "qwen-vl-plus"
+    # 4) speechModelId 已被删除且无可用语音模型 → 返回空字符串
+    assert resolve_model_for_kind(provider_ds, "speech", "deleted-asr") == ""
+
+    profile = _profile_with(
+        {
+            "providers": [provider_ds],
+            "binding": {
+                "chatProviderId": "ds",
+                "chatModelId": "deepseek-reasoner",
+                "textProviderId": "ds",
+                "textModelId": "qwen-vl-plus",
+                "visionProviderId": "ds",
+                "visionModelId": "deleted-vl",
+                "speechProviderId": "ds",
+                "speechModelId": "deleted-asr",
+            },
+        }
+    )
+
+    assert resolve_chat_provider(user, profile).model == "deepseek-chat"
+    assert resolve_text_provider(user, profile).model == "deepseek-chat"
+    assert resolve_vision_provider(user, profile).model == "qwen-vl-plus"
+    with pytest.raises(NoChatProviderError):
+        _resolve_provider_by_kind(profile, kind="speech")
+
+
+def test_stale_bound_model_legacy_only_and_binding_only_compat():
+    """仅旧字段时忽略失效绑定并回退；既无 savedModels 也无旧字段时兼容旧行为沿用 bound_model_id。"""
+    user = SimpleNamespace(id="u-1")
+
+    legacy_only_profile = _profile_with(
+        {
+            "providers": [
+                {
+                    "id": "zhipu_glm",
+                    "apiKey": "sk-z",
+                    "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
+                    "textModel": "glm-4-flash",
+                }
+            ],
+            "binding": {"chatProviderId": "zhipu_glm", "chatModelId": "deleted-glm"},
+        }
+    )
+    assert resolve_chat_provider(user, legacy_only_profile).model == "glm-4-flash"
+
+    binding_only_profile = _profile_with(
+        {
+            "providers": [
+                {
+                    "id": "custom_p",
+                    "apiKey": "sk-c",
+                    "baseUrl": "https://selfhosted.example.cn/v1",
+                }
+            ],
+            "binding": {"chatProviderId": "custom_p", "chatModelId": "custom-model-v1"},
+        }
+    )
+    assert resolve_chat_provider(user, binding_only_profile).model == "custom-model-v1"
+
+
+def test_validate_provider_base_url_allows_loopback_and_lan_and_blocks_ssrf_and_injection():
+    for good in (
+        "https://api.deepseek.com",
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "http://127.0.0.1:11434/v1",
+        "http://localhost:8080/v1",
+        "http://[::1]:11434/v1",
+        "http://192.168.1.50:8000/v1",
+        "http://10.0.0.8:8000/v1",
+        "http://172.16.0.9:8000/v1",
+    ):
+        ok, err = validate_provider_base_url(good)
+        assert ok is True, f"{good} should be allowed, got: {err}"
+
+    for bad in (
+        "",
+        "ftp://example.com/v1",
+        "https://example.com/v1?x=1",
+        "https://example.com/v1?",
+        "https://example.com/v1#frag",
+        "https://example.com/v1#",
+        "https://example.com/v1;param=1",
+        "https://user:pass@example.com/v1",
+        "https://@example.com/v1",
+        "http://169.254.169.254/latest/meta-data",
+        "http://169.254.0.1/v1",
+        "http://100.100.100.200/latest/meta-data",
+        "http://[fd00:ec2::254]/latest/meta-data",
+        "http://[fe80::1]/v1",
+        "http://0.0.0.0:8000/v1",
+        "http://[::]:8000/v1",
+        "http://[::ffff:169.254.169.254]/v1",
+        "http://metadata.google.internal/computeMetadata/v1",
+    ):
+        ok, _ = validate_provider_base_url(bad)
+        assert ok is False, f"{bad} must be rejected"
+
+    # 域名通过 DNS 解析出受禁元数据地址时同样拦截
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        return [(2, 1, 6, "", ("169.254.169.254", port))]
+
+    with patch("src.services.ai.presets.socket.getaddrinfo", side_effect=fake_getaddrinfo):
+        ok, _ = validate_provider_base_url("https://rebind.example.test/v1")
+        assert ok is False

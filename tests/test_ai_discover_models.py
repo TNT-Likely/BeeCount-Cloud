@@ -15,7 +15,7 @@ from src.database import Base, get_db
 from src.main import app
 
 _EXCLUDED_BRAND_RE = re.compile(
-    r"open[\s_.\-]*ai|chat[\s_\-]?gpt|\bgpt-\d|whisper-1|openrouter|\bgemini\b|generativelanguage\.googleapis\.com",
+    r"open[\s_.\-]*ai|chat[\s_\-]?gpt|\bgpt-(?:\d|oss\b)|whisper-1|openrouter|\bgemini\b|generativelanguage\.googleapis\.com",
     re.IGNORECASE,
 )
 
@@ -120,6 +120,7 @@ def test_discover_data_shape_filters_normalizes_and_parses_efforts():
             {"id": "qwen-tts"},
             # 受限品牌模型应被过滤
             {"id": "gpt-4o"},
+            {"id": "gpt-oss-120b"},
             {"id": "openai/o3-mini"},
             {"id": "gemini-2.5-pro"},
             {"id": "whisper-1"},
@@ -261,6 +262,16 @@ def test_discover_pagination_next_page_cursor():
         ({"baseUrl": "", "apiKey": "sk-x"}, "AI_DISCOVER_MISSING_FIELDS"),
         ({"baseUrl": "https://api.deepseek.com", "apiKey": ""}, "AI_DISCOVER_MISSING_FIELDS"),
         ({"baseUrl": "ftp://example.com/v1", "apiKey": "sk-x"}, "AI_DISCOVER_NETWORK"),
+        ({"baseUrl": "https://example.com/v1?x=1", "apiKey": "sk-x"}, "AI_DISCOVER_NETWORK"),
+        ({"baseUrl": "https://example.com/v1?", "apiKey": "sk-x"}, "AI_DISCOVER_NETWORK"),
+        ({"baseUrl": "https://example.com/v1#frag", "apiKey": "sk-x"}, "AI_DISCOVER_NETWORK"),
+        ({"baseUrl": "https://user:pass@example.com/v1", "apiKey": "sk-x"}, "AI_DISCOVER_NETWORK"),
+        ({"baseUrl": "http://169.254.169.254/latest/meta-data", "apiKey": "sk-x"}, "AI_DISCOVER_NETWORK"),
+        ({"baseUrl": "http://100.100.100.200/latest/meta-data", "apiKey": "sk-x"}, "AI_DISCOVER_NETWORK"),
+        ({"baseUrl": "http://[fd00:ec2::254]/latest/meta-data", "apiKey": "sk-x"}, "AI_DISCOVER_NETWORK"),
+        ({"baseUrl": "http://[fe80::1]/v1", "apiKey": "sk-x"}, "AI_DISCOVER_NETWORK"),
+        ({"baseUrl": "http://0.0.0.0:8000/v1", "apiKey": "sk-x"}, "AI_DISCOVER_NETWORK"),
+        ({"baseUrl": "http://[::]:8000/v1", "apiKey": "sk-x"}, "AI_DISCOVER_NETWORK"),
         ({"baseUrl": "https://api.openai.com/v1", "apiKey": "sk-x"}, "AI_DISCOVER_PROVIDER_UNAVAILABLE"),
         ({"baseUrl": "https://openrouter.ai/api/v1", "apiKey": "sk-x"}, "AI_DISCOVER_PROVIDER_UNAVAILABLE"),
         (
@@ -392,5 +403,98 @@ def test_discover_rate_limit_after_30_requests():
             )
             assert r31.status_code == 429, r31.text
             assert r31.json()["error_code"] == "AI_DISCOVER_RATE_LIMITED"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_discover_blocks_dns_rebinding_to_metadata_and_allows_loopback():
+    """域名解析到云元数据 IP 时拒发；回环与私有 LAN 仍允许自托管模型发现。"""
+    called = False
+
+    async def fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("network request must not be issued")
+
+    async def fake_loopback_get(self, url, **_):
+        assert url == "http://127.0.0.1:11434/v1/models"
+        return httpx.Response(200, json={"data": [{"id": "qwen3:8b"}]})
+
+    client = _make_client()
+    try:
+        token = _register_and_login(client, "dm-ssrf@test.com")
+        with (
+            patch(
+                "src.services.ai.presets.socket.getaddrinfo",
+                return_value=[(2, 1, 6, "", ("100.100.100.200", 443))],
+            ),
+            patch("httpx.AsyncClient.get", fail_if_called),
+        ):
+            r_blocked = client.post(
+                "/api/v1/ai/discover-models",
+                json={"baseUrl": "https://meta-alias.example.test/v1", "apiKey": "sk-x"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert r_blocked.status_code == 200
+        assert r_blocked.json()["success"] is False
+        assert r_blocked.json()["error_code"] == "AI_DISCOVER_NETWORK"
+        assert called is False
+
+        with patch("httpx.AsyncClient.get", fake_loopback_get):
+            r_local = client.post(
+                "/api/v1/ai/discover-models",
+                json={"baseUrl": "http://127.0.0.1:11434/v1", "apiKey": "sk-local"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert r_local.status_code == 200
+        assert r_local.json()["success"] is True
+        assert [m["id"] for m in r_local.json()["models"]] == ["qwen3:8b"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_discover_upstream_error_strips_html_and_truncates_json_message():
+    """上游 >=400 非 JSON/HTML 响应不透传原文；JSON error.message 脱敏并限制 <=160 字符。"""
+    html_body = "<html><head><title>502 Bad Gateway</title></head><body>internal-secret-token</body></html>"
+    long_json_body = (
+        '{"error":{"message":"OpenAI gpt-oss-120b invalid key: '
+        + ("x" * 300)
+        + '"}}'
+    )
+
+    async def fake_html(self, url, **_):
+        return httpx.Response(502, text=html_body, headers={"content-type": "text/html"})
+
+    async def fake_long_json(self, url, **_):
+        return httpx.Response(401, text=long_json_body)
+
+    client = _make_client()
+    try:
+        token = _register_and_login(client, "dm-html@test.com")
+        with patch("httpx.AsyncClient.get", fake_html):
+            r_html = client.post(
+                "/api/v1/ai/discover-models",
+                json={"baseUrl": "https://api.deepseek.com", "apiKey": "sk-x"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        body_html = r_html.json()
+        assert body_html["success"] is False
+        assert body_html["error_code"] == "AI_DISCOVER_UNKNOWN"
+        assert body_html["error_message"] == "HTTP 502"
+        assert "<html>" not in body_html["error_message"]
+        assert "internal-secret-token" not in body_html["error_message"]
+
+        with patch("httpx.AsyncClient.get", fake_long_json):
+            r_json = client.post(
+                "/api/v1/ai/discover-models",
+                json={"baseUrl": "https://api.deepseek.com", "apiKey": "sk-x"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        body_json = r_json.json()
+        assert body_json["success"] is False
+        assert body_json["error_code"] == "AI_DISCOVER_AUTH"
+        assert len(body_json["error_message"]) <= 160
+        assert body_json["error_message"].startswith("HTTP 401: ")
+        assert not _EXCLUDED_BRAND_RE.search(body_json["error_message"])
     finally:
         app.dependency_overrides.clear()

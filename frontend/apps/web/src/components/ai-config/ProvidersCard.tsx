@@ -15,7 +15,11 @@ import {
   type AIProvider,
 } from '@beecount/api-client'
 
-import { applyDeleteFallback, mergeAiConfig } from '../../lib/aiConfigMerge'
+import {
+  applyDeleteFallback,
+  mergeAiConfig,
+  pruneStaleSceneBindings,
+} from '../../lib/aiConfigMerge'
 import {
   type AIProviderTemplate,
   getEffectiveSavedModels,
@@ -78,7 +82,8 @@ export function ProvidersCard({ config, saving, onSave }: Props) {
       existingIdx >= 0
         ? rawProviders.map((p, i) => (i === existingIdx ? next : p))
         : [...rawProviders, next]
-    await onSave(mergeAiConfig(config, { providers: nextProviders }))
+    const nextBinding = pruneStaleSceneBindings(nextProviders, binding, next.id)
+    await onSave(mergeAiConfig(config, { providers: nextProviders, binding: nextBinding }))
     setEditOpen(false)
     setEditTarget(null)
     setSelectedTemplate(null)
