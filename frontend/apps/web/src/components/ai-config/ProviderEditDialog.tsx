@@ -41,6 +41,7 @@ import {
   isModelAllowed,
   isProviderUnavailable,
   modelSupportsScene,
+  normalizeBaseUrl,
   primaryCapabilityForModel,
   resolveProviderTemplate,
   sanitizeDiagnosticError,
@@ -60,6 +61,29 @@ interface Props {
   saving?: boolean
   onClose: () => void
   onSave: (next: AIProvider) => Promise<void> | void
+}
+
+/**
+ * 预设服务商模板默认锁定 Base URL 为官方只读地址（与内置智谱 GLM 一致）；
+ * 自定义服务商及历史上已配置为非官方地址的存量服务商仍保留可编辑。
+ */
+export function isPresetBaseUrlLocked(
+  initial: AIProvider | null,
+  template: AIProviderTemplate | null,
+): boolean {
+  if (initial?.isBuiltIn === true || initial?.id === BUILTIN_PROVIDER_ID) {
+    return true
+  }
+  const preset = initial ? resolveProviderTemplate(initial) : template
+  if (!preset || preset.isCustom || !preset.baseUrl.trim()) {
+    return false
+  }
+  if (!initial) {
+    return true
+  }
+  const existing = normalizeBaseUrl(initial.baseUrl).toLowerCase()
+  const official = normalizeBaseUrl(preset.baseUrl).toLowerCase()
+  return !existing || existing === official
 }
 
 /**
@@ -174,6 +198,20 @@ export function ProviderEditDialog({
     [legacySeed, savedModels],
   )
 
+  const isBaseUrlLocked = useMemo(
+    () => isPresetBaseUrlLocked(initial, template),
+    [initial, template],
+  )
+
+  const lockedBaseUrl = useMemo(() => {
+    if (!isBaseUrlLocked) return baseUrl.trim()
+    if (isBuiltIn || initial?.id === BUILTIN_PROVIDER_ID) {
+      return (initial?.baseUrl ?? baseUrl).trim()
+    }
+    const preset = initial ? resolveProviderTemplate(initial) : template
+    return (preset?.baseUrl || baseUrl).trim()
+  }, [isBaseUrlLocked, isBuiltIn, initial, template, baseUrl])
+
   // 当前 form 拼出来的 provider snapshot —— 供检索模型 / 测试按钮使用
   const draftProvider = useMemo<AIProvider>(
     () => ({
@@ -182,7 +220,7 @@ export function ProviderEditDialog({
       name: name.trim(),
       isBuiltIn,
       apiKey: apiKey.trim(),
-      baseUrl: baseUrl.trim(),
+      baseUrl: lockedBaseUrl,
       textModel: legacyModels.textModel ?? '',
       visionModel: legacyModels.visionModel ?? '',
       audioModel: legacyModels.audioModel ?? '',
@@ -191,7 +229,7 @@ export function ProviderEditDialog({
       savedModels,
       createdAt: initial?.createdAt,
     }),
-    [initial, name, apiKey, baseUrl, legacyModels, isBuiltIn, templateId, protocol, savedModels],
+    [initial, name, apiKey, lockedBaseUrl, legacyModels, isBuiltIn, templateId, protocol, savedModels],
   )
 
   const unavailable = useMemo(
@@ -271,7 +309,7 @@ export function ProviderEditDialog({
   }
 
   const canSave =
-    name.trim().length > 0 && apiKey.trim().length > 0 && baseUrl.trim().length > 0
+    name.trim().length > 0 && apiKey.trim().length > 0 && lockedBaseUrl.length > 0
 
   const handleSave = async () => {
     if (!canSave || saving) return
@@ -288,7 +326,7 @@ export function ProviderEditDialog({
       name: name.trim(),
       isBuiltIn,
       apiKey: apiKey.trim(),
-      baseUrl: baseUrl.trim(),
+      baseUrl: lockedBaseUrl,
       textModel: syncedLegacy.textModel ?? '',
       visionModel: syncedLegacy.visionModel ?? '',
       audioModel: syncedLegacy.audioModel ?? '',
@@ -428,9 +466,9 @@ export function ProviderEditDialog({
 
               <Field label={t('ai.providers.field.baseUrl')} required>
                 <Input
-                  value={baseUrl}
+                  value={lockedBaseUrl}
                   onChange={(e) => setBaseUrl(e.target.value)}
-                  disabled={saving || initial?.id === BUILTIN_PROVIDER_ID}
+                  disabled={saving || isBaseUrlLocked}
                   placeholder="https://api.example.com/v1"
                   className="font-mono text-xs"
                 />

@@ -7,7 +7,14 @@ import {
   pruneStaleSceneBindings,
 } from './aiConfigMerge'
 import { MODEL_CATALOG_CACHE_KEY } from '../components/ai-config/ModelDiscoveryDialog'
-import { resolveSavedModelDisplay } from '../components/ai-config/ProviderEditDialog'
+import {
+  isPresetBaseUrlLocked,
+  resolveSavedModelDisplay,
+} from '../components/ai-config/ProviderEditDialog'
+import {
+  ALL_PRESET_TEMPLATES,
+  CUSTOM_PROVIDER_TEMPLATE,
+} from './aiProviderTemplates'
 import { clearUserScopedStorage } from '../App'
 
 describe('mergeAiConfig', () => {
@@ -387,5 +394,59 @@ describe('resolveSavedModelDisplay', () => {
       subId: 'deepseek-chat',
       disallowed: false,
     })
+  })
+})
+
+describe('isPresetBaseUrlLocked', () => {
+  const deepseek = ALL_PRESET_TEMPLATES.find((t) => t.id === 'deepseek')!
+  const openai = ALL_PRESET_TEMPLATES.find((t) => t.id === 'openai')!
+
+  it('locks baseUrl when creating or editing an official preset template', () => {
+    expect(isPresetBaseUrlLocked(null, deepseek)).toBe(true)
+    expect(isPresetBaseUrlLocked(null, openai)).toBe(true)
+    expect(
+      isPresetBaseUrlLocked(
+        {
+          id: 'p1',
+          name: 'DeepSeek',
+          templateId: 'deepseek',
+          baseUrl: 'https://api.deepseek.com/',
+        },
+        null,
+      ),
+    ).toBe(true)
+    expect(
+      isPresetBaseUrlLocked(
+        { id: 'zhipu_glm', name: '智谱GLM', isBuiltIn: true, baseUrl: 'https://open.bigmodel.cn/api/paas/v4' },
+        null,
+      ),
+    ).toBe(true)
+  })
+
+  it('keeps baseUrl editable for custom providers and legacy customized endpoints', () => {
+    expect(isPresetBaseUrlLocked(null, CUSTOM_PROVIDER_TEMPLATE)).toBe(false)
+    expect(isPresetBaseUrlLocked(null, null)).toBe(false)
+    expect(
+      isPresetBaseUrlLocked(
+        {
+          id: 'p2',
+          name: 'DeepSeek 代理',
+          templateId: 'deepseek',
+          baseUrl: 'https://my-proxy.example.com/v1',
+        },
+        null,
+      ),
+    ).toBe(false)
+    expect(
+      isPresetBaseUrlLocked(
+        {
+          id: 'p3',
+          name: 'Self Hosted',
+          templateId: 'custom',
+          baseUrl: 'https://self-hosted.example.com/v1',
+        },
+        null,
+      ),
+    ).toBe(false)
   })
 })
