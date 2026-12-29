@@ -621,6 +621,8 @@ const zhCN = {
   'ai.editor.providers.template.searchPlaceholder': '搜索服务商名称、关键词或域名…',
   'ai.editor.providers.template.empty': '未找到匹配的预设服务商，可使用下方自定义服务商',
   'ai.editor.providers.template.endpointHint': '支持接入点 ID',
+  'ai.editor.providers.template.group.domestic': '国内服务商',
+  'ai.editor.providers.template.group.international': '国际服务商',
   'ai.editor.providers.template.customTitle': '自定义服务商',
   'ai.editor.providers.template.customSubtitle': '标准聊天接口 · 自建服务',
   'ai.editor.providers.savedModels.title': '已保存模型',

@@ -329,8 +329,15 @@ def test_invalid_single_has_no_mcp_tag_side_effect(ledger):
 
 def test_web_config_public_and_operator_controlled(monkeypatch):
     with TestClient(app) as client:
-        for enabled in [False, True]:
-            monkeypatch.setattr(get_settings(), "project_partnerships_enabled", enabled)
-            response = client.get("/api/v1/web-config")
-            assert response.status_code == 200
-            assert response.json() == {"project_partnerships_enabled": enabled}
+        for partnerships_enabled in [False, True]:
+            for domestic_only in [False, True]:
+                monkeypatch.setattr(
+                    get_settings(), "project_partnerships_enabled", partnerships_enabled
+                )
+                monkeypatch.setattr(get_settings(), "ai_domestic_only", domestic_only)
+                response = client.get("/api/v1/web-config")
+                assert response.status_code == 200
+                assert response.json() == {
+                    "project_partnerships_enabled": partnerships_enabled,
+                    "ai_domestic_only": domestic_only,
+                }

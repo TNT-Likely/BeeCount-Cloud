@@ -1025,6 +1025,8 @@ const zhTW = {
   'ai.editor.providers.template.searchPlaceholder': '搜尋服務商名稱、關鍵字或網域…',
   'ai.editor.providers.template.empty': '未找到符合的預設服務商，可使用下方自訂服務商',
   'ai.editor.providers.template.endpointHint': '支援接入點 ID',
+  'ai.editor.providers.template.group.domestic': '國內服務商',
+  'ai.editor.providers.template.group.international': '國際服務商',
   'ai.editor.providers.template.customTitle': '自訂服務商',
   'ai.editor.providers.template.customSubtitle': '標準聊天介面 · 自建服務',
   'ai.editor.providers.savedModels.title': '已儲存模型',

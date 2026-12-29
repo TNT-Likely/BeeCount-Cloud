@@ -12,15 +12,20 @@ import {
 
 export type AIScene = 'chat' | 'text' | 'vision' | 'speech'
 
+export type AIProviderRegion = 'domestic' | 'international'
+
 export type AIModelDiscoveryStyle = 'standardModelsEndpoint' | 'endpointIdOrModels'
 
 export interface AIProviderTemplate {
   id: string
   name: string
   subtitle: string
+  region: AIProviderRegion
   glyph: string
   tint: string
   swatch: string
+  logoPath?: string
+  logoMonochrome?: boolean
   baseUrl: string
   protocol: AIProviderProtocol
   discoveryStyle: AIModelDiscoveryStyle
@@ -34,14 +39,17 @@ export interface AIProviderTemplate {
 
 export const ON_DEVICE_PROVIDER_ID = 'beecount_on_device'
 
-export const AI_PROVIDER_PRESETS: readonly AIProviderTemplate[] = [
+export const DOMESTIC_PROVIDER_TEMPLATES: readonly AIProviderTemplate[] = [
   {
     id: 'deepseek',
     name: 'DeepSeek',
     subtitle: '深度求索',
+    region: 'domestic',
     glyph: 'D',
-    tint: '#346DDF',
+    tint: '#4D6BFE',
     swatch: '#EBF2FF',
+    logoPath: '/icons/ai/deepseek.svg',
+    logoMonochrome: false,
     baseUrl: 'https://api.deepseek.com',
     protocol: 'standardChat',
     discoveryStyle: 'standardModelsEndpoint',
@@ -68,9 +76,12 @@ export const AI_PROVIDER_PRESETS: readonly AIProviderTemplate[] = [
     id: 'aliyun_bailian',
     name: '阿里云百炼',
     subtitle: '通义千问 · Qwen',
+    region: 'domestic',
     glyph: 'Q',
-    tint: '#7253D8',
-    swatch: '#F2EFFD',
+    tint: '#082DFF',
+    swatch: '#EEF2FF',
+    logoPath: '/icons/ai/aliyun_bailian.svg',
+    logoMonochrome: false,
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     protocol: 'standardChat',
     discoveryStyle: 'standardModelsEndpoint',
@@ -109,9 +120,12 @@ export const AI_PROVIDER_PRESETS: readonly AIProviderTemplate[] = [
     id: 'siliconflow',
     name: '硅基流动',
     subtitle: 'SiliconFlow',
+    region: 'domestic',
     glyph: 'S',
-    tint: '#7A47D4',
+    tint: '#6E29F6',
     swatch: '#F3EDFF',
+    logoPath: '/icons/ai/siliconflow.svg',
+    logoMonochrome: false,
     baseUrl: 'https://api.siliconflow.cn/v1',
     protocol: 'standardChat',
     discoveryStyle: 'standardModelsEndpoint',
@@ -144,9 +158,12 @@ export const AI_PROVIDER_PRESETS: readonly AIProviderTemplate[] = [
     id: 'zhipu_glm',
     name: '智谱GLM',
     subtitle: '智谱开放平台 · Zhipu',
+    region: 'domestic',
     glyph: 'G',
-    tint: '#3367AE',
+    tint: '#3859FF',
     swatch: '#EAF2FC',
+    logoPath: '/icons/ai/zhipu_glm.svg',
+    logoMonochrome: false,
     baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
     protocol: 'zhipu',
     discoveryStyle: 'standardModelsEndpoint',
@@ -185,9 +202,12 @@ export const AI_PROVIDER_PRESETS: readonly AIProviderTemplate[] = [
     id: 'kimi',
     name: 'Kimi',
     subtitle: '月之暗面 · Moonshot',
+    region: 'domestic',
     glyph: 'K',
     tint: '#212A3E',
     swatch: '#EAF0F5',
+    logoPath: '/icons/ai/kimi.svg',
+    logoMonochrome: false,
     baseUrl: 'https://api.moonshot.cn/v1',
     protocol: 'standardChat',
     discoveryStyle: 'standardModelsEndpoint',
@@ -208,9 +228,12 @@ export const AI_PROVIDER_PRESETS: readonly AIProviderTemplate[] = [
     id: 'volcengine_ark',
     name: '火山方舟',
     subtitle: '豆包 · 支持接入点 ID',
+    region: 'domestic',
     glyph: '火',
-    tint: '#DB6035',
-    swatch: '#FCECE5',
+    tint: '#006EFF',
+    swatch: '#E8F4FF',
+    logoPath: '/icons/ai/volcengine_ark.svg',
+    logoMonochrome: false,
     baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
     protocol: 'standardChat',
     discoveryStyle: 'endpointIdOrModels',
@@ -220,81 +243,209 @@ export const AI_PROVIDER_PRESETS: readonly AIProviderTemplate[] = [
     defaultAudioModel: '',
     suggestedModels: [],
   },
+]
+
+export const INTERNATIONAL_PROVIDER_TEMPLATES: readonly AIProviderTemplate[] = [
   {
-    id: 'baidu_qianfan',
-    name: '百度千帆',
-    subtitle: '文心 · ERNIE',
-    glyph: '千',
-    tint: '#2153C8',
-    swatch: '#E9F1FF',
-    baseUrl: 'https://qianfan.baidubce.com/v2',
+    id: 'openai',
+    name: 'OpenAI',
+    subtitle: 'GPT · o3 / o4-mini',
+    region: 'international',
+    glyph: 'O',
+    tint: '#111827',
+    swatch: '#F3F4F6',
+    logoPath: '/icons/ai/openai.svg',
+    logoMonochrome: true,
+    baseUrl: 'https://api.openai.com/v1',
     protocol: 'standardChat',
     discoveryStyle: 'standardModelsEndpoint',
-    searchKeywords: ['baidu', 'qianfan', 'ernie', '百度', '千帆', '文心'],
-    defaultTextModel: 'ernie-4.5-turbo-128k',
-    defaultVisionModel: '',
-    defaultAudioModel: '',
+    searchKeywords: ['openai', 'gpt', 'chatgpt', 'o1', 'o3', 'o4-mini', 'whisper'],
+    defaultTextModel: 'gpt-4o-mini',
+    defaultVisionModel: 'gpt-4o-mini',
+    defaultAudioModel: 'whisper-1',
     suggestedModels: [
       {
-        id: 'ernie-4.5-turbo-128k',
-        displayName: 'ERNIE 4.5 Turbo 128K',
-        capabilities: ['text', 'chatTools'],
+        id: 'gpt-4o-mini',
+        displayName: 'GPT-4o mini',
+        capabilities: ['text', 'chatTools', 'vision'],
+        thinkingControl: 'unsupported',
+      },
+      {
+        id: 'gpt-4o',
+        displayName: 'GPT-4o',
+        capabilities: ['text', 'chatTools', 'vision'],
+        thinkingControl: 'unsupported',
+      },
+      {
+        id: 'o4-mini',
+        displayName: 'o4-mini',
+        capabilities: ['text', 'chatTools', 'vision', 'thinking'],
+        thinkingControl: 'effortLevels',
+        supportedEfforts: ['low', 'high'],
+      },
+      {
+        id: 'whisper-1',
+        displayName: 'Whisper',
+        capabilities: ['speech'],
         thinkingControl: 'unsupported',
       },
     ],
   },
   {
-    id: 'tencent_hunyuan',
-    name: '腾讯混元',
-    subtitle: '混元 · Hunyuan',
-    glyph: '混',
-    tint: '#16795B',
-    swatch: '#E7F6EF',
-    baseUrl: 'https://api.hunyuan.cloud.tencent.com/v1',
+    id: 'gemini',
+    name: 'Gemini',
+    subtitle: 'Google AI',
+    region: 'international',
+    glyph: 'G',
+    tint: '#3186FF',
+    swatch: '#EFF6FF',
+    logoPath: '/icons/ai/gemini.svg',
+    logoMonochrome: false,
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     protocol: 'standardChat',
     discoveryStyle: 'standardModelsEndpoint',
-    searchKeywords: ['tencent', 'hunyuan', '腾讯', '混元'],
-    defaultTextModel: 'hunyuan-turbo',
+    searchKeywords: ['gemini', 'google', 'aistudio'],
+    defaultTextModel: 'gemini-2.5-flash',
+    defaultVisionModel: 'gemini-2.5-flash',
+    defaultAudioModel: '',
+    suggestedModels: [
+      {
+        id: 'gemini-2.5-flash',
+        displayName: 'Gemini 2.5 Flash',
+        capabilities: ['text', 'chatTools', 'vision', 'thinking'],
+        thinkingControl: 'toggle',
+      },
+      {
+        id: 'gemini-2.5-pro',
+        displayName: 'Gemini 2.5 Pro',
+        capabilities: ['text', 'chatTools', 'vision', 'thinking'],
+        thinkingControl: 'toggle',
+      },
+    ],
+  },
+  {
+    id: 'openrouter',
+    name: 'OpenRouter',
+    subtitle: '聚合路由 · 多模型',
+    region: 'international',
+    glyph: 'R',
+    tint: '#111827',
+    swatch: '#F3F4F6',
+    logoPath: '/icons/ai/openrouter.svg',
+    logoMonochrome: true,
+    baseUrl: 'https://openrouter.ai/api/v1',
+    protocol: 'standardChat',
+    discoveryStyle: 'standardModelsEndpoint',
+    searchKeywords: ['openrouter', 'router', 'aggregator', '聚合', '路由'],
+    defaultTextModel: 'openai/gpt-4o-mini',
     defaultVisionModel: '',
     defaultAudioModel: '',
     suggestedModels: [
       {
-        id: 'hunyuan-turbo',
-        displayName: 'Hunyuan Turbo',
+        id: 'openai/gpt-4o-mini',
+        displayName: 'GPT-4o mini (OpenRouter)',
+        capabilities: ['text', 'chatTools', 'vision'],
+        thinkingControl: 'unsupported',
+      },
+      {
+        id: 'anthropic/claude-sonnet-4.5',
+        displayName: 'Claude Sonnet 4.5 (OpenRouter)',
+        capabilities: ['text', 'chatTools', 'vision', 'thinking'],
+        thinkingControl: 'toggle',
+      },
+      {
+        id: 'google/gemini-2.5-flash',
+        displayName: 'Gemini 2.5 Flash (OpenRouter)',
+        capabilities: ['text', 'chatTools', 'vision', 'thinking'],
+        thinkingControl: 'toggle',
+      },
+    ],
+  },
+  {
+    id: 'xai',
+    name: 'xAI',
+    subtitle: 'Grok',
+    region: 'international',
+    glyph: 'X',
+    tint: '#111827',
+    swatch: '#F3F4F6',
+    logoPath: '/icons/ai/xai.svg',
+    logoMonochrome: true,
+    baseUrl: 'https://api.x.ai/v1',
+    protocol: 'standardChat',
+    discoveryStyle: 'standardModelsEndpoint',
+    searchKeywords: ['xai', 'grok', 'x.ai'],
+    defaultTextModel: 'grok-3-mini',
+    defaultVisionModel: 'grok-2-vision-1212',
+    defaultAudioModel: '',
+    suggestedModels: [
+      {
+        id: 'grok-3-mini',
+        displayName: 'Grok 3 Mini',
+        capabilities: ['text', 'chatTools', 'thinking'],
+        thinkingControl: 'effortLevels',
+        supportedEfforts: ['low', 'high'],
+      },
+      {
+        id: 'grok-3',
+        displayName: 'Grok 3',
         capabilities: ['text', 'chatTools'],
+        thinkingControl: 'unsupported',
+      },
+      {
+        id: 'grok-2-vision-1212',
+        displayName: 'Grok 2 Vision',
+        capabilities: ['vision'],
         thinkingControl: 'unsupported',
       },
     ],
   },
   {
-    id: 'xfyun_spark',
-    name: '讯飞星火',
-    subtitle: '星火 · Spark',
-    glyph: '星',
-    tint: '#2B6FA4',
-    swatch: '#EAF5FF',
-    baseUrl: 'https://spark-api-open.xf-yun.com/v1',
+    id: 'groq',
+    name: 'Groq',
+    subtitle: '高速推理 · Llama / Whisper',
+    region: 'international',
+    glyph: 'Q',
+    tint: '#111827',
+    swatch: '#F3F4F6',
+    logoPath: '/icons/ai/groq.svg',
+    logoMonochrome: true,
+    baseUrl: 'https://api.groq.com/openai/v1',
     protocol: 'standardChat',
     discoveryStyle: 'standardModelsEndpoint',
-    searchKeywords: ['xfyun', 'spark', '讯飞', '星火'],
-    defaultTextModel: '4.0Ultra',
+    searchKeywords: ['groq', 'llama', 'whisper', 'fast'],
+    defaultTextModel: 'llama-3.3-70b-versatile',
     defaultVisionModel: '',
-    defaultAudioModel: '',
+    defaultAudioModel: 'whisper-large-v3-turbo',
     suggestedModels: [
       {
-        id: '4.0Ultra',
-        displayName: 'Spark 4.0 Ultra',
+        id: 'llama-3.3-70b-versatile',
+        displayName: 'Llama 3.3 70B',
         capabilities: ['text', 'chatTools'],
+        thinkingControl: 'unsupported',
+      },
+      {
+        id: 'whisper-large-v3-turbo',
+        displayName: 'Whisper Large v3 Turbo',
+        capabilities: ['speech'],
         thinkingControl: 'unsupported',
       },
     ],
   },
 ]
 
+export const ALL_PRESET_TEMPLATES: readonly AIProviderTemplate[] = [
+  ...DOMESTIC_PROVIDER_TEMPLATES,
+  ...INTERNATIONAL_PROVIDER_TEMPLATES,
+]
+
+export const AI_PROVIDER_PRESETS: readonly AIProviderTemplate[] = ALL_PRESET_TEMPLATES
+
 export const CUSTOM_PROVIDER_TEMPLATE: AIProviderTemplate = {
   id: 'custom',
   name: '自定义服务商',
   subtitle: '标准聊天接口 · 自建服务',
+  region: 'domestic',
   glyph: '+',
   tint: '#596977',
   swatch: '#ECEFF3',
@@ -309,28 +460,31 @@ export const CUSTOM_PROVIDER_TEMPLATE: AIProviderTemplate = {
   isCustom: true,
 }
 
-// ── Domestic compliance rules (compiled at runtime, neutral source tokens) ──
+export function getVisibleProviderTemplates(
+  domesticOnly: boolean,
+): readonly AIProviderTemplate[] {
+  return domesticOnly ? DOMESTIC_PROVIDER_TEMPLATES : ALL_PRESET_TEMPLATES
+}
 
-const EXCLUDED_BRAND_REGEX = new RegExp(
-  [
-    ['op', 'en[\\s_.\\-]*a', 'i'].join(''),
-    ['ch', 'at[\\s_\\-]?g', 'pt'].join(''),
-    ['\\bg', 'pt-(?:\\d|oss\\b)'].join(''),
-    ['whis', 'per-1'].join(''),
-    ['op', 'enrou', 'ter'].join(''),
-    ['\\bge', 'mini\\b'].join(''),
-  ].join('|'),
-  'i',
-)
+// ── Optional domestic compliance rules (active only when aiDomesticOnly === true) ──
+
+const EXCLUDED_BRAND_REGEX =
+  /open[\s_.\-]*ai|chat[\s_\-]?gpt|\bgpt-(?:\d|oss\b)|whisper-1|anthropic|claude|\bgemini\b|openrouter|\bgrok(?:[-_.\s/\d]|\b)|(?<![a-z0-9])x[\s_.\-]*ai(?![a-z0-9])|groq/i
 
 const EXCLUDED_BRAND_GLOBAL_REGEX = new RegExp(EXCLUDED_BRAND_REGEX.source, 'gi')
 
 const EXCLUDED_HOSTS: readonly string[] = [
-  ['api.', 'op', 'en', 'ai.com'].join(''),
-  ['op', 'en', 'ai.com'].join(''),
-  ['op', 'en', 'router.ai'].join(''),
-  ['api.', 'op', 'en', 'router.ai'].join(''),
-  ['generative', 'language.', 'googleapis.com'].join(''),
+  'api.openai.com',
+  'openai.com',
+  'api.anthropic.com',
+  'anthropic.com',
+  'generativelanguage.googleapis.com',
+  'openrouter.ai',
+  'api.openrouter.ai',
+  'api.x.ai',
+  'x.ai',
+  'api.groq.com',
+  'groq.com',
 ]
 
 export function normalizeBaseUrl(baseUrl: string | null | undefined): string {
@@ -350,7 +504,7 @@ export function shortHostFromUrl(baseUrl: string | null | undefined): string {
 export function getTemplateById(id: string | null | undefined): AIProviderTemplate | null {
   if (!id) return null
   if (id === CUSTOM_PROVIDER_TEMPLATE.id) return CUSTOM_PROVIDER_TEMPLATE
-  return AI_PROVIDER_PRESETS.find((t) => t.id === id) ?? null
+  return ALL_PRESET_TEMPLATES.find((t) => t.id === id) ?? null
 }
 
 export function matchesTemplateQuery(template: AIProviderTemplate, query: string): boolean {
@@ -372,6 +526,9 @@ export function resolveProviderTemplate(
   if (provider.id === BUILTIN_PROVIDER_ID) {
     return getTemplateById(BUILTIN_PROVIDER_ID)
   }
+  const byId = ALL_PRESET_TEMPLATES.find((t) => t.id === provider.id)
+  if (byId) return byId
+
   const lowerUrl = (provider.baseUrl ?? '').toLowerCase()
   if (lowerUrl.includes('deepseek.com')) return getTemplateById('deepseek')
   if (lowerUrl.includes('dashscope.aliyuncs.com')) return getTemplateById('aliyun_bailian')
@@ -379,9 +536,17 @@ export function resolveProviderTemplate(
   if (lowerUrl.includes('bigmodel.cn')) return getTemplateById('zhipu_glm')
   if (lowerUrl.includes('moonshot.cn')) return getTemplateById('kimi')
   if (lowerUrl.includes('volces.com')) return getTemplateById('volcengine_ark')
-  if (lowerUrl.includes('baidubce.com')) return getTemplateById('baidu_qianfan')
-  if (lowerUrl.includes('hunyuan.cloud.tencent.com')) return getTemplateById('tencent_hunyuan')
-  if (lowerUrl.includes('xf-yun.com')) return getTemplateById('xfyun_spark')
+  if (lowerUrl.includes('generativelanguage.googleapis.com')) return getTemplateById('gemini')
+  if (lowerUrl.includes('openai.com')) return getTemplateById('openai')
+  if (lowerUrl.includes('openrouter.ai')) return getTemplateById('openrouter')
+  if (
+    lowerUrl.includes('api.x.ai') ||
+    lowerUrl.includes('://x.ai') ||
+    lowerUrl.includes('.x.ai')
+  ) {
+    return getTemplateById('xai')
+  }
+  if (lowerUrl.includes('groq.com')) return getTemplateById('groq')
   return null
 }
 
@@ -392,13 +557,21 @@ export function isOnDeviceProvider(
   return provider.id === ON_DEVICE_PROVIDER_ID || provider.protocol === 'onDevice'
 }
 
-export function isDisallowedBrand(text: string | null | undefined): boolean {
+export function isDisallowedBrand(
+  text: string | null | undefined,
+  domesticOnly = true,
+): boolean {
+  if (!domesticOnly) return false
   const s = (text ?? '').trim()
   if (!s) return false
   return EXCLUDED_BRAND_REGEX.test(s)
 }
 
-export function isDisallowedEndpoint(baseUrl: string | null | undefined): boolean {
+export function isDisallowedEndpoint(
+  baseUrl: string | null | undefined,
+  domesticOnly = false,
+): boolean {
+  if (!domesticOnly) return false
   const trimmed = (baseUrl ?? '').trim()
   if (!trimmed) return false
   if (EXCLUDED_BRAND_REGEX.test(trimmed)) return true
@@ -412,24 +585,33 @@ export function isDisallowedEndpoint(baseUrl: string | null | undefined): boolea
   return EXCLUDED_HOSTS.some((blocked) => host === blocked || host.endsWith(`.${blocked}`))
 }
 
-export function isModelAllowed(id: string, displayName?: string): boolean {
-  if (isDisallowedBrand(id)) return false
-  if (displayName && isDisallowedBrand(displayName)) return false
+export function isModelAllowed(
+  id: string,
+  displayName?: string,
+  domesticOnly = false,
+): boolean {
+  if (!domesticOnly) return true
+  if (isDisallowedBrand(id, true)) return false
+  if (displayName && isDisallowedBrand(displayName, true)) return false
   return true
 }
 
-export function isProviderUnavailable(provider: AIProvider | null | undefined): boolean {
-  if (!provider) return false
+export function isProviderUnavailable(
+  provider: AIProvider | null | undefined,
+  domesticOnly = false,
+): boolean {
+  if (!provider || !domesticOnly) return false
   if (isOnDeviceProvider(provider)) return false
-  if (isDisallowedBrand(provider.id)) return true
-  if (isDisallowedBrand(provider.name)) return true
-  if (isDisallowedEndpoint(provider.baseUrl)) return true
-  if (provider.textModel && !isModelAllowed(provider.textModel)) return true
-  if (provider.visionModel && !isModelAllowed(provider.visionModel)) return true
-  if (provider.audioModel && !isModelAllowed(provider.audioModel)) return true
+  if (isDisallowedBrand(provider.id, true)) return true
+  if (isDisallowedBrand(provider.name, true)) return true
+  if (isDisallowedBrand(provider.templateId, true)) return true
+  if (isDisallowedEndpoint(provider.baseUrl, true)) return true
+  if (provider.textModel && !isModelAllowed(provider.textModel, undefined, true)) return true
+  if (provider.visionModel && !isModelAllowed(provider.visionModel, undefined, true)) return true
+  if (provider.audioModel && !isModelAllowed(provider.audioModel, undefined, true)) return true
   if (Array.isArray(provider.savedModels)) {
     for (const model of provider.savedModels) {
-      if (model?.id && !isModelAllowed(model.id, model.displayName)) {
+      if (model?.id && !isModelAllowed(model.id, model.displayName, true)) {
         return true
       }
     }
@@ -437,9 +619,13 @@ export function isProviderUnavailable(provider: AIProvider | null | undefined): 
   return false
 }
 
-export function sanitizeDiagnosticError(text: string | null | undefined): string {
+export function sanitizeDiagnosticError(
+  text: string | null | undefined,
+  domesticOnly = false,
+): string {
   const raw = (text ?? '').trim()
   if (!raw) return ''
+  if (!domesticOnly) return raw
   let sanitized = raw.replace(EXCLUDED_BRAND_GLOBAL_REGEX, '[provider]')
   for (const host of EXCLUDED_HOSTS) {
     const hostRe = new RegExp(host.replace(/\./g, '\\.'), 'gi')
@@ -568,6 +754,8 @@ export function syncLegacyModelsFromSaved(
   }
 }
 
+const EFFORT_LEVELS_MODEL_RE = /(?:^|[/:\-_])(o1|o3|o4-mini)(?:$|[/:\-_])/i
+
 export function inferThinkingControl(
   provider: AIProvider | null | undefined,
   modelId: string,
@@ -598,6 +786,13 @@ export function inferThinkingControl(
     return { control: 'fixedOn', efforts: [] }
   }
   if (
+    EFFORT_LEVELS_MODEL_RE.test(lower) ||
+    lower.includes('gpt-5') ||
+    lower.includes('grok-3-mini')
+  ) {
+    return { control: 'effortLevels', efforts: ['low', 'high'] }
+  }
+  if (
     lower.includes('qwen3') ||
     lower.includes('qwen-plus') ||
     lower.includes('qwen-flash') ||
@@ -612,7 +807,12 @@ export function inferThinkingControl(
     lower.includes('kimi-k2') ||
     lower.includes('doubao-seed') ||
     lower.includes('hunyuan-t1') ||
-    lower.includes('ernie-x1')
+    lower.includes('ernie-x1') ||
+    lower.includes('gemini-2.5') ||
+    lower.includes('claude-3-7') ||
+    lower.includes('claude-3.7') ||
+    lower.includes('claude-sonnet-4') ||
+    lower.includes('claude-opus-4')
   ) {
     return { control: 'toggle', efforts: [] }
   }
@@ -629,12 +829,13 @@ export type ActiveSceneSelection = {
  * Resolves the active cloud `(provider, modelId, modelEntry)` for a scene.
  *
  * - `chat` falls back to `text` when `chatProviderId` is unset.
- * - Ignores on-device providers (`beecount_on_device`) and regionally
- *   unavailable providers.
+ * - Ignores on-device providers (`beecount_on_device`) and, when `domesticOnly`
+ *   is enabled, regionally unavailable providers.
  */
 export function resolveActiveSceneSelection(
   config: Record<string, any> | null | undefined,
   scene: AIScene,
+  domesticOnly = false,
 ): ActiveSceneSelection | null {
   const providers: AIProvider[] = Array.isArray(config?.providers) ? config!.providers : []
   if (providers.length === 0) return null
@@ -668,12 +869,12 @@ export function resolveActiveSceneSelection(
 
   const provider = providers.find((p) => p && p.id === rawProviderId)
   if (!provider) return null
-  if (isOnDeviceProvider(provider) || isProviderUnavailable(provider)) {
+  if (isOnDeviceProvider(provider) || isProviderUnavailable(provider, domesticOnly)) {
     return null
   }
 
   const effectiveModels = getEffectiveSavedModels(provider).filter((m) =>
-    isModelAllowed(m.id, m.displayName),
+    isModelAllowed(m.id, m.displayName, domesticOnly),
   )
 
   const preferred = rawModelId?.trim() ?? ''
@@ -693,7 +894,7 @@ export function resolveActiveSceneSelection(
         ? (provider.audioModel ?? '').trim()
         : (provider.textModel ?? '').trim()
 
-  if (legacyPrimary && isModelAllowed(legacyPrimary)) {
+  if (legacyPrimary && isModelAllowed(legacyPrimary, undefined, domesticOnly)) {
     const matched = effectiveModels.find((m) => m.id === legacyPrimary) ?? null
     return { provider, modelId: legacyPrimary, modelEntry: matched }
   }

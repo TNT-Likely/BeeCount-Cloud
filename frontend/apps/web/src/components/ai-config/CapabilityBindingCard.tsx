@@ -20,6 +20,7 @@ import type {
   AIProvider,
 } from '@beecount/api-client'
 
+import { useWebConfig } from '../../context/WebConfigContext'
 import { mergeAiConfig } from '../../lib/aiConfigMerge'
 import {
   type AIScene,
@@ -30,6 +31,8 @@ import {
   modelSupportsScene,
   resolveActiveSceneSelection,
 } from '../../lib/aiProviderTemplates'
+
+import { ProviderLogo } from './ProviderLogo'
 
 interface Props {
   config: Record<string, any> | null | undefined
@@ -71,13 +74,17 @@ function decodeSelection(value: string): { providerId: string; modelId: string }
 
 export function CapabilityBindingCard({ config, saving, onSave }: Props) {
   const t = useT()
+  const { aiDomesticOnly } = useWebConfig()
   const allProviders: AIProvider[] = Array.isArray(config?.providers) ? config!.providers : []
   const binding: AICapabilityBinding =
     typeof config?.binding === 'object' && config?.binding ? config.binding : {}
 
   const cloudProviders = useMemo(
-    () => allProviders.filter((p) => !isOnDeviceProvider(p) && !isProviderUnavailable(p)),
-    [allProviders],
+    () =>
+      allProviders.filter(
+        (p) => !isOnDeviceProvider(p) && !isProviderUnavailable(p, aiDomesticOnly),
+      ),
+    [allProviders, aiDomesticOnly],
   )
 
   const optionsByScene = useMemo(() => {
@@ -92,7 +99,9 @@ export function CapabilityBindingCard({ config, saving, onSave }: Props) {
       for (const provider of cloudProviders) {
         const hasKey = Boolean(provider.apiKey?.trim())
         const models = getEffectiveSavedModels(provider).filter(
-          (m) => isModelAllowed(m.id, m.displayName) && modelSupportsScene(m, scene),
+          (m) =>
+            isModelAllowed(m.id, m.displayName, aiDomesticOnly) &&
+            modelSupportsScene(m, scene),
         )
         for (const model of models) {
           list.push({
@@ -106,7 +115,7 @@ export function CapabilityBindingCard({ config, saving, onSave }: Props) {
       map[scene] = list
     }
     return map
-  }, [cloudProviders])
+  }, [cloudProviders, aiDomesticOnly])
 
   const handleChange = async (scene: AIScene, encoded: string) => {
     const parsed = decodeSelection(encoded)
@@ -120,7 +129,7 @@ export function CapabilityBindingCard({ config, saving, onSave }: Props) {
     // 若用户修改「文字记账」而「AI 聊天」此前从未显式设置(沿用旧版 text 回退),
     // 把旧的 chat 生效选择显式固化,保持两个场景独立互不干扰。
     if (scene === 'text' && !binding.chatProviderId) {
-      const prevChat = resolveActiveSceneSelection(config, 'chat')
+      const prevChat = resolveActiveSceneSelection(config, 'chat', aiDomesticOnly)
       if (prevChat) {
         nextBinding.chatProviderId = prevChat.provider.id
         nextBinding.chatModelId = prevChat.modelId
@@ -137,7 +146,7 @@ export function CapabilityBindingCard({ config, saving, onSave }: Props) {
       <CardContent className="space-y-2">
         {SCENES.map(({ scene, providerKey, labelKey }) => {
           const options = optionsByScene[scene]
-          const resolved = resolveActiveSceneSelection(config, scene)
+          const resolved = resolveActiveSceneSelection(config, scene, aiDomesticOnly)
           const rawBoundProviderId =
             scene === 'chat'
               ? binding.chatProviderId || binding.textProviderId
@@ -145,7 +154,9 @@ export function CapabilityBindingCard({ config, saving, onSave }: Props) {
           const rawBoundProvider = rawBoundProviderId
             ? allProviders.find((p) => p.id === rawBoundProviderId)
             : null
-          const isBoundUnavailable = Boolean(rawBoundProvider && isProviderUnavailable(rawBoundProvider))
+          const isBoundUnavailable = Boolean(
+            rawBoundProvider && isProviderUnavailable(rawBoundProvider, aiDomesticOnly),
+          )
 
           const currentValue =
             resolved && options.some((o) => o.value === encodeSelection(resolved.provider.id, resolved.modelId))
@@ -166,7 +177,7 @@ export function CapabilityBindingCard({ config, saving, onSave }: Props) {
                   onValueChange={(v) => void handleChange(scene, v)}
                   disabled={saving || options.length === 0}
                 >
-                  <SelectTrigger className="h-8 w-full text-xs sm:w-[280px] [&>span]:truncate">
+                  <SelectTrigger className="h-8 w-full text-xs sm:w-[280px] [&>span]:flex [&>span]:min-w-0 [&>span]:items-center [&>span]:truncate">
                     <SelectValue
                       placeholder={
                         options.length === 0
@@ -178,8 +189,13 @@ export function CapabilityBindingCard({ config, saving, onSave }: Props) {
                   <SelectContent>
                     {options.map((opt) => (
                       <SelectItem key={opt.value} value={opt.value}>
-                        {opt.provider.name} · {opt.model.displayName || opt.model.id}
-                        {!opt.hasKey ? ` (${t('ai.editor.binding.noApiKeyShort')})` : ''}
+                        <span className="inline-flex min-w-0 items-center gap-1.5">
+                          <ProviderLogo provider={opt.provider} size="xs" />
+                          <span className="truncate">
+                            {opt.provider.name} · {opt.model.displayName || opt.model.id}
+                            {!opt.hasKey ? ` (${t('ai.editor.binding.noApiKeyShort')})` : ''}
+                          </span>
+                        </span>
                       </SelectItem>
                     ))}
                   </SelectContent>

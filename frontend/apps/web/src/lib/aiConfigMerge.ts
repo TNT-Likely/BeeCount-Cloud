@@ -128,6 +128,7 @@ export function pruneStaleSceneBindings(
   providers: AIProvider[],
   binding: AICapabilityBinding | null | undefined,
   targetProviderId?: string,
+  domesticOnly = false,
 ): AICapabilityBinding {
   const next: AICapabilityBinding = { ...(binding ?? {}) }
   for (const { scene, providerKey, modelKey } of SCENE_BINDING_KEYS) {
@@ -142,7 +143,7 @@ export function pruneStaleSceneBindings(
     const stillValid = getEffectiveSavedModels(provider).some(
       (m) =>
         m.id === modelId &&
-        isModelAllowed(m.id, m.displayName) &&
+        isModelAllowed(m.id, m.displayName, domesticOnly) &&
         modelSupportsScene(m, scene),
     )
     if (!stillValid) {

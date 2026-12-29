@@ -19,6 +19,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from src.config import get_settings
 from src.database import Base, get_db
 from src.main import app
 
@@ -477,6 +478,52 @@ def test_reasoning_content_preview_fallback():
         app.dependency_overrides.clear()
 
 
+def test_international_providers_allowed_and_reasoning_effort_adaptive():
+    """默认 AI_DOMESTIC_ONLY=False 下放行国际服务商；reasoning_effort=none 被拒时自适应剥离重试。"""
+    assert get_settings().ai_domestic_only is False
+    sent_payloads: list[dict] = []
+
+    async def fake_post(self, url, headers=None, json=None, **_):
+        sent_payloads.append(dict(json or {}))
+        if json and json.get("reasoning_effort") == "none":
+            return httpx.Response(
+                400,
+                text='{"error":{"message":"Invalid value: none","param":"reasoning_effort"}}',
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "hello from openai"}}]},
+        )
+
+    client = _make_client()
+    try:
+        token = _register_and_login(client, "tp-intl-ok@test.com")
+        with patch("httpx.AsyncClient.post", fake_post):
+            r = client.post(
+                "/api/v1/ai/test-provider",
+                json={
+                    "provider": {
+                        "id": "openai",
+                        "templateId": "openai",
+                        "apiKey": "sk-openai",
+                        "baseUrl": "https://api.openai.com/v1",
+                        "textModel": "o4-mini",
+                    },
+                    "capability": "chat",
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["success"] is True
+        assert body["preview"] == "hello from openai"
+        assert len(sent_payloads) == 2
+        assert sent_payloads[0]["reasoning_effort"] == "none"
+        assert "reasoning_effort" not in sent_payloads[1]
+    finally:
+        app.dependency_overrides.clear()
+
+
 @pytest.mark.parametrize(
     "payload",
     [
@@ -485,6 +532,14 @@ def test_reasoning_content_preview_fallback():
                 "apiKey": "sk-x",
                 "baseUrl": "https://api.openai.com/v1",
                 "textModel": "deepseek-chat",
+            },
+            "capability": "text",
+        },
+        {
+            "provider": {
+                "apiKey": "sk-x",
+                "baseUrl": "https://api.anthropic.com/v1",
+                "textModel": "claude-sonnet-4-5",
             },
             "capability": "text",
         },
@@ -500,9 +555,25 @@ def test_reasoning_content_preview_fallback():
             "provider": {
                 "apiKey": "sk-x",
                 "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
-                "textModel": "custom-model",
+                "textModel": "gemini-2.5-flash",
             },
             "capability": "text",
+        },
+        {
+            "provider": {
+                "apiKey": "sk-x",
+                "baseUrl": "https://api.x.ai/v1",
+                "textModel": "grok-3-mini",
+            },
+            "capability": "chat",
+        },
+        {
+            "provider": {
+                "apiKey": "sk-x",
+                "baseUrl": "https://api.groq.com/openai/v1",
+                "textModel": "llama-3.3-70b-versatile",
+            },
+            "capability": "chat",
         },
         {
             "provider": {
@@ -530,10 +601,20 @@ def test_reasoning_content_preview_fallback():
             "capability": "chat",
             "model": "gpt-oss-120b",
         },
+        {
+            "provider": {
+                "apiKey": "sk-x",
+                "baseUrl": "https://example.com/v1",
+                "textModel": "qwen-plus",
+            },
+            "capability": "chat",
+            "model": "claude-sonnet-4-5",
+        },
     ],
 )
-def test_domestic_compliance_blocks_without_network_call(payload):
-    """国内合规前置拦截：不发起任何上游 HTTP 请求且返回 AI_TEST_PROVIDER_UNAVAILABLE。"""
+def test_domestic_compliance_blocks_without_network_call(monkeypatch, payload):
+    """AI_DOMESTIC_ONLY=true 时前置拦截：不发起任何上游 HTTP 请求且返回 AI_TEST_PROVIDER_UNAVAILABLE。"""
+    monkeypatch.setattr(get_settings(), "ai_domestic_only", True)
     called = False
 
     async def fail_if_called(*args, **kwargs):
@@ -560,19 +641,21 @@ def test_domestic_compliance_blocks_without_network_call(payload):
         app.dependency_overrides.clear()
 
 
-def test_upstream_error_message_sanitizes_disallowed_brands():
-    """上游错误文本若回显受限品牌/域名，响应给前端前必须脱敏清洗。"""
+def test_upstream_error_message_sanitizes_disallowed_brands(monkeypatch):
+    """AI_DOMESTIC_ONLY=true 时上游错误文本若回显受限品牌/域名，响应给前端前必须脱敏清洗。"""
     import re
 
+    monkeypatch.setattr(get_settings(), "ai_domestic_only", True)
     excluded_re = re.compile(
-        r"open[\s_.\-]*ai|chat[\s_\-]?gpt|\bgpt-\d|whisper-1|openrouter|\bgemini\b|generativelanguage\.googleapis\.com",
+        r"open[\s_.\-]*ai|chat[\s_\-]?gpt|\bgpt-\d|whisper-1|anthropic|claude|"
+        r"openrouter|\bgemini\b|\bgrok\b|groq|generativelanguage\.googleapis\.com",
         re.IGNORECASE,
     )
 
     async def fake_post(self, url, **_):
         return httpx.Response(
             401,
-            text='{"error":"Invalid OpenAI key for gpt-4o via openrouter and api.openai.com"}',
+            text='{"error":"Invalid OpenAI/Claude/Grok key for gpt-4o via openrouter and api.openai.com"}',
         )
 
     client = _make_client()

@@ -35,6 +35,7 @@ import {
 } from '@beecount/ui'
 
 import { useAuth } from '../../context/AuthContext'
+import { useWebConfig } from '../../context/WebConfigContext'
 import {
   inferThinkingControl,
   resolveActiveSceneSelection,
@@ -71,6 +72,7 @@ export function AskDialog({ open, initialQuery, onOpenChange }: AskDialogProps) 
   const t = useT()
   const { locale } = useLocale()
   const { token, isAdmin, profileMe } = useAuth()
+  const { aiDomesticOnly } = useWebConfig()
   const toast = useToast()
 
   // 「正在跑的问题」— 跟用户输入的 follow-up 区分
@@ -90,7 +92,10 @@ export function AskDialog({ open, initialQuery, onOpenChange }: AskDialogProps) 
 
   // 当前对话模型思考能力 + 本次弹窗临时覆盖(默认跟随设置)
   const aiConfig = profileMe?.ai_config ?? null
-  const activeChat = useMemo(() => resolveActiveSceneSelection(aiConfig, 'chat'), [aiConfig])
+  const activeChat = useMemo(
+    () => resolveActiveSceneSelection(aiConfig, 'chat', aiDomesticOnly),
+    [aiConfig, aiDomesticOnly],
+  )
   const thinkingCap = useMemo(
     () =>
       activeChat
@@ -175,7 +180,7 @@ export function AskDialog({ open, initialQuery, onOpenChange }: AskDialogProps) 
           ...(supportsEffort && effOverride !== null ? { thinking_effort: effOverride } : {}),
         })) {
           if (cancelRef.current) return
-          handleEvent(ev, setAnswer, setSources, setStatus, setErrorMsg)
+          handleEvent(ev, setAnswer, setSources, setStatus, setErrorMsg, aiDomesticOnly)
         }
       } catch (err) {
         if (cancelRef.current) return
@@ -186,18 +191,18 @@ export function AskDialog({ open, initialQuery, onOpenChange }: AskDialogProps) 
           else if (err.code === 'AI_EMBEDDING_UNAVAILABLE') setFallback('embedding-unavailable')
           else {
             setFallback('unknown')
-            setErrorMsg(sanitizeDiagnosticError(err.message))
+            setErrorMsg(sanitizeDiagnosticError(err.message, aiDomesticOnly))
           }
           return
         }
         setStatus('error')
-        setErrorMsg(sanitizeDiagnosticError(String(err)))
+        setErrorMsg(sanitizeDiagnosticError(String(err), aiDomesticOnly))
       }
     })()
     return () => {
       cancelRef.current = true
     }
-  }, [open, activeQuery, runEpoch, locale, token])
+  }, [open, activeQuery, runEpoch, locale, token, aiDomesticOnly])
 
   // 同步 initialQuery → draft / activeQuery(打开时 / 外部换问题)
   useEffect(() => {
@@ -524,6 +529,7 @@ function handleEvent(
   setSources: (s: AskSource[]) => void,
   setStatus: (s: Status) => void,
   setErrorMsg: (m: string | null) => void,
+  domesticOnly: boolean,
 ) {
   switch (ev.type) {
     case 'chunk':
@@ -537,7 +543,7 @@ function handleEvent(
       break
     case 'error':
       setStatus('error')
-      setErrorMsg(sanitizeDiagnosticError(`${ev.error_code}: ${ev.message}`))
+      setErrorMsg(sanitizeDiagnosticError(`${ev.error_code}: ${ev.message}`, domesticOnly))
       break
   }
 }

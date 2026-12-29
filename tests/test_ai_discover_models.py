@@ -11,11 +11,14 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from src.config import get_settings
 from src.database import Base, get_db
 from src.main import app
 
 _EXCLUDED_BRAND_RE = re.compile(
-    r"open[\s_.\-]*ai|chat[\s_\-]?gpt|\bgpt-(?:\d|oss\b)|whisper-1|openrouter|\bgemini\b|generativelanguage\.googleapis\.com",
+    r"open[\s_.\-]*ai|chat[\s_\-]?gpt|\bgpt-(?:\d|oss\b)|whisper-1|"
+    r"anthropic|claude|\bgemini\b|openrouter|\bgrok(?:[-_.\s/\d]|\b)|"
+    r"(?<![a-z0-9])x[\s_.\-]*ai(?![a-z0-9])|groq|generativelanguage\.googleapis\.com",
     re.IGNORECASE,
 )
 
@@ -87,8 +90,9 @@ def test_discover_requires_auth():
         app.dependency_overrides.clear()
 
 
-def test_discover_data_shape_filters_normalizes_and_parses_efforts():
-    """验证 {data: [...]} 解析、去重、排序、状态/非聊天模型/合规过滤以及 effortLevels 元数据。"""
+def test_discover_data_shape_filters_normalizes_and_parses_efforts(monkeypatch):
+    """验证 {data: [...]} 解析、去重、排序、状态/非聊天模型过滤、国内合规过滤以及 effortLevels 元数据。"""
+    monkeypatch.setattr(get_settings(), "ai_domestic_only", True)
     upstream_payload = {
         "data": [
             {"id": "qwen-vl-plus", "display_name": "Qwen VL Plus"},
@@ -118,11 +122,13 @@ def test_discover_data_shape_filters_normalizes_and_parses_efforts():
             {"id": "sdxl-turbo"},
             {"id": "stable-diffusion-3"},
             {"id": "qwen-tts"},
-            # 受限品牌模型应被过滤
+            # AI_DOMESTIC_ONLY=true 时受限国际品牌模型应被过滤
             {"id": "gpt-4o"},
             {"id": "gpt-oss-120b"},
             {"id": "openai/o3-mini"},
+            {"id": "claude-sonnet-4-5"},
             {"id": "gemini-2.5-pro"},
+            {"id": "grok-3-mini"},
             {"id": "whisper-1"},
             {"id": "openrouter/auto"},
             {"id": "custom-alias", "display_name": "ChatGPT Mirror"},
@@ -257,6 +263,62 @@ def test_discover_pagination_next_page_cursor():
 
 
 @pytest.mark.parametrize(
+    "template_id,base_url,model_id,expected_thinking_control",
+    [
+        ("openai", "https://api.openai.com/v1", "o4-mini", "effortLevels"),
+        (
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "gemini-2.5-flash",
+            "toggle",
+        ),
+        ("openrouter", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4.5", "toggle"),
+        ("xai", "https://api.x.ai/v1", "grok-3-mini", "effortLevels"),
+        ("groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", "unsupported"),
+    ],
+)
+def test_discover_allows_international_providers_by_default(
+    template_id, base_url, model_id, expected_thinking_control
+):
+    """默认 AI_DOMESTIC_ONLY=False 下放行 5 家国际主流服务商模型发现并正确推断思考能力。"""
+    assert get_settings().ai_domestic_only is False
+
+    async def fake_get(self, url, headers=None, params=None, **_):
+        assert url == f"{base_url}/models"
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": model_id},
+                    {"id": "text-embedding-3-small"},  # 非对话模型仍过滤
+                ]
+            },
+        )
+
+    client = _make_client()
+    try:
+        token = _register_and_login(client, f"dm-intl-{template_id}@test.com")
+        with patch("httpx.AsyncClient.get", fake_get):
+            r = client.post(
+                "/api/v1/ai/discover-models",
+                json={
+                    "baseUrl": base_url,
+                    "apiKey": "sk-intl",
+                    "templateId": template_id,
+                    "providerId": template_id,
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["success"] is True
+        assert [m["id"] for m in body["models"]] == [model_id]
+        assert body["models"][0]["thinkingControl"] == expected_thinking_control
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(
     "req_body,expected_code",
     [
         ({"baseUrl": "", "apiKey": "sk-x"}, "AI_DISCOVER_MISSING_FIELDS"),
@@ -272,19 +334,9 @@ def test_discover_pagination_next_page_cursor():
         ({"baseUrl": "http://[fe80::1]/v1", "apiKey": "sk-x"}, "AI_DISCOVER_NETWORK"),
         ({"baseUrl": "http://0.0.0.0:8000/v1", "apiKey": "sk-x"}, "AI_DISCOVER_NETWORK"),
         ({"baseUrl": "http://[::]:8000/v1", "apiKey": "sk-x"}, "AI_DISCOVER_NETWORK"),
-        ({"baseUrl": "https://api.openai.com/v1", "apiKey": "sk-x"}, "AI_DISCOVER_PROVIDER_UNAVAILABLE"),
-        ({"baseUrl": "https://openrouter.ai/api/v1", "apiKey": "sk-x"}, "AI_DISCOVER_PROVIDER_UNAVAILABLE"),
-        (
-            {"baseUrl": "https://generativelanguage.googleapis.com/v1", "apiKey": "sk-x"},
-            "AI_DISCOVER_PROVIDER_UNAVAILABLE",
-        ),
-        (
-            {"baseUrl": "https://example.cn/v1", "apiKey": "sk-x", "providerId": "openai"},
-            "AI_DISCOVER_PROVIDER_UNAVAILABLE",
-        ),
     ],
 )
-def test_discover_validation_and_compliance_block_without_network(req_body, expected_code):
+def test_discover_validation_and_ssrf_block_without_network(req_body, expected_code):
     called = False
 
     async def fail_if_called(*args, **kwargs):
@@ -306,6 +358,49 @@ def test_discover_validation_and_compliance_block_without_network(req_body, expe
         assert body["success"] is False
         assert body["error_code"] == expected_code
         assert called is False
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(
+    "req_body",
+    [
+        {"baseUrl": "https://api.openai.com/v1", "apiKey": "sk-x"},
+        {"baseUrl": "https://api.anthropic.com/v1", "apiKey": "sk-x"},
+        {"baseUrl": "https://openrouter.ai/api/v1", "apiKey": "sk-x"},
+        {"baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai", "apiKey": "sk-x"},
+        {"baseUrl": "https://api.x.ai/v1", "apiKey": "sk-x"},
+        {"baseUrl": "https://api.groq.com/openai/v1", "apiKey": "sk-x"},
+        {"baseUrl": "https://example.cn/v1", "apiKey": "sk-x", "providerId": "openai"},
+        {"baseUrl": "https://example.cn/v1", "apiKey": "sk-x", "templateId": "anthropic"},
+        {"baseUrl": "https://example.cn/v1", "apiKey": "sk-x", "templateId": "xai"},
+        {"baseUrl": "https://example.cn/v1", "apiKey": "sk-x", "templateId": "groq"},
+    ],
+)
+def test_discover_domestic_only_blocks_all_international_without_network(monkeypatch, req_body):
+    """AI_DOMESTIC_ONLY=true 时严格拦截全部 6 家国际品牌与域名，零外发。"""
+    monkeypatch.setattr(get_settings(), "ai_domestic_only", True)
+    called = False
+
+    async def fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("network request must not be issued")
+
+    client = _make_client()
+    try:
+        token = _register_and_login(client, "dm-dom@test.com")
+        with patch("httpx.AsyncClient.get", fail_if_called):
+            r = client.post(
+                "/api/v1/ai/discover-models",
+                json=req_body,
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["success"] is False
+        assert body["error_code"] == "AI_DISCOVER_PROVIDER_UNAVAILABLE"
+        assert called is False
         assert not _EXCLUDED_BRAND_RE.search(body.get("error_message") or "")
     finally:
         app.dependency_overrides.clear()
@@ -324,8 +419,10 @@ def test_discover_validation_and_compliance_block_without_network(req_body, expe
     ],
 )
 def test_discover_upstream_status_mapping_and_sanitization(
-    status_code, expected_code, expected_list_supported
+    monkeypatch, status_code, expected_code, expected_list_supported
 ):
+    monkeypatch.setattr(get_settings(), "ai_domestic_only", True)
+
     async def fake_get(self, url, **_):
         return httpx.Response(
             status_code,
@@ -453,8 +550,9 @@ def test_discover_blocks_dns_rebinding_to_metadata_and_allows_loopback():
         app.dependency_overrides.clear()
 
 
-def test_discover_upstream_error_strips_html_and_truncates_json_message():
-    """上游 >=400 非 JSON/HTML 响应不透传原文；JSON error.message 脱敏并限制 <=160 字符。"""
+def test_discover_upstream_error_strips_html_and_truncates_json_message(monkeypatch):
+    """上游 >=400 非 JSON/HTML 响应不透传原文；国内模式下 JSON error.message 脱敏并限制 <=160 字符。"""
+    monkeypatch.setattr(get_settings(), "ai_domestic_only", True)
     html_body = "<html><head><title>502 Bad Gateway</title></head><body>internal-secret-token</body></html>"
     long_json_body = (
         '{"error":{"message":"OpenAI gpt-oss-120b invalid key: '

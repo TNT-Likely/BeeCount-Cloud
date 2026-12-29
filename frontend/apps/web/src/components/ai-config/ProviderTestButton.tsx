@@ -12,6 +12,7 @@ import {
 } from '@beecount/api-client'
 
 import { useAuth } from '../../context/AuthContext'
+import { useWebConfig } from '../../context/WebConfigContext'
 import { sanitizeDiagnosticError } from '../../lib/aiProviderTemplates'
 
 type Status = 'idle' | 'running' | 'success' | 'fail'
@@ -37,6 +38,7 @@ interface Props {
 export function formatTestErrorMessage(
   t: ReturnType<typeof useT>,
   result: TestProviderResult | null | undefined,
+  domesticOnly = false,
 ): string {
   if (!result) return ''
   const code = result.error_code as TestProviderErrorCode | null | undefined
@@ -46,7 +48,7 @@ export function formatTestErrorMessage(
     const v = t(key)
     if (v !== key) localized = v as string
   }
-  const detail = sanitizeDiagnosticError(result.error_message)
+  const detail = sanitizeDiagnosticError(result.error_message, domesticOnly)
   if (localized && detail) {
     return `${localized} — ${detail.slice(0, 200)}`
   }
@@ -68,6 +70,7 @@ export function ProviderTestButton({
 }: Props) {
   const t = useT()
   const { token } = useAuth()
+  const { aiDomesticOnly } = useWebConfig()
   const [internalStatus, setInternalStatus] = useState<Status>('idle')
   const [internalResult, setInternalResult] = useState<TestProviderResult | null>(null)
 
@@ -87,7 +90,9 @@ export function ProviderTestButton({
       const raw = await testProvider(token, { provider, capability, model })
       const sanitized: TestProviderResult = {
         ...raw,
-        error_message: raw.error_message ? sanitizeDiagnosticError(raw.error_message) : raw.error_message,
+        error_message: raw.error_message
+          ? sanitizeDiagnosticError(raw.error_message, aiDomesticOnly)
+          : raw.error_message,
       }
       setInternalResult(sanitized)
       setInternalStatus(sanitized.success ? 'success' : 'fail')
@@ -102,7 +107,10 @@ export function ProviderTestButton({
       const fallback: TestProviderResult = {
         success: false,
         error_code: errorCode,
-        error_message: sanitizeDiagnosticError(err instanceof Error ? err.message : String(err)),
+        error_message: sanitizeDiagnosticError(
+          err instanceof Error ? err.message : String(err),
+          aiDomesticOnly,
+        ),
         latency_ms: 0,
         preview: '',
       }
@@ -123,7 +131,8 @@ export function ProviderTestButton({
     )
   }
 
-  const errorMessage = result && !result.success ? formatTestErrorMessage(t, result) : ''
+  const errorMessage =
+    result && !result.success ? formatTestErrorMessage(t, result, aiDomesticOnly) : ''
 
   return (
     <Button

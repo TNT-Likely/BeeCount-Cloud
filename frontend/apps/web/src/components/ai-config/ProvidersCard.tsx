@@ -15,6 +15,7 @@ import {
   type AIProvider,
 } from '@beecount/api-client'
 
+import { useWebConfig } from '../../context/WebConfigContext'
 import {
   applyDeleteFallback,
   mergeAiConfig,
@@ -26,11 +27,11 @@ import {
   isOnDeviceProvider,
   isProviderUnavailable,
   modelSupportsScene,
-  resolveProviderTemplate,
 } from '../../lib/aiProviderTemplates'
 
 import { ProviderDeleteDialog } from './ProviderDeleteDialog'
 import { ProviderEditDialog } from './ProviderEditDialog'
+import { ProviderLogo } from './ProviderLogo'
 import { ProviderTemplateDialog } from './ProviderTemplateDialog'
 
 interface Props {
@@ -41,6 +42,7 @@ interface Props {
 
 export function ProvidersCard({ config, saving, onSave }: Props) {
   const t = useT()
+  const { aiDomesticOnly } = useWebConfig()
   // 保留原始列表用于写回(避免误删从移动端同步下来的离线/未知服务商条目)
   const rawProviders: AIProvider[] = Array.isArray(config?.providers) ? config!.providers : []
   // Cloud 不展示端侧离线 AI 服务商
@@ -82,7 +84,12 @@ export function ProvidersCard({ config, saving, onSave }: Props) {
       existingIdx >= 0
         ? rawProviders.map((p, i) => (i === existingIdx ? next : p))
         : [...rawProviders, next]
-    const nextBinding = pruneStaleSceneBindings(nextProviders, binding, next.id)
+    const nextBinding = pruneStaleSceneBindings(
+      nextProviders,
+      binding,
+      next.id,
+      aiDomesticOnly,
+    )
     await onSave(mergeAiConfig(config, { providers: nextProviders, binding: nextBinding }))
     setEditOpen(false)
     setEditTarget(null)
@@ -122,6 +129,7 @@ export function ProvidersCard({ config, saving, onSave }: Props) {
               <ProviderRow
                 key={p.id}
                 provider={p}
+                domesticOnly={aiDomesticOnly}
                 onEdit={() => openEdit(p)}
                 onDelete={() => openDelete(p)}
                 disabled={saving}
@@ -162,18 +170,19 @@ export function ProvidersCard({ config, saving, onSave }: Props) {
 
 function ProviderRow({
   provider,
+  domesticOnly,
   onEdit,
   onDelete,
   disabled,
 }: {
   provider: AIProvider
+  domesticOnly: boolean
   onEdit: () => void
   onDelete: () => void
   disabled?: boolean
 }) {
   const t = useT()
-  const template = resolveProviderTemplate(provider)
-  const unavailable = isProviderUnavailable(provider)
+  const unavailable = isProviderUnavailable(provider, domesticOnly)
   const hasKey = (provider.apiKey || '').trim().length > 0
   const models = getEffectiveSavedModels(provider)
 
@@ -188,11 +197,6 @@ function ProviderRow({
     supportedCaps.push(t('ai.editor.providers.cap.speech') as string)
   }
 
-  const glyph = unavailable
-    ? '!'
-    : template?.glyph || (provider.name?.trim().slice(0, 1).toUpperCase() || '?')
-  const swatch = unavailable ? '#FEF3C7' : template?.swatch || '#ECEFF3'
-  const tint = unavailable ? '#B45309' : template?.tint || '#596977'
   const displayName = unavailable
     ? (t('ai.providers.legacyUnavailableName') as string)
     : provider.name || '-'
@@ -200,12 +204,12 @@ function ProviderRow({
   return (
     <div className="flex items-start justify-between gap-3 rounded-lg border border-border/50 bg-card px-4 py-3">
       <div className="flex min-w-0 flex-1 items-start gap-3">
-        <span
-          className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-semibold"
-          style={{ backgroundColor: swatch, color: tint }}
-        >
-          {glyph}
-        </span>
+        <ProviderLogo
+          provider={provider}
+          unavailable={unavailable}
+          size="md"
+          className="mt-0.5"
+        />
 
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">

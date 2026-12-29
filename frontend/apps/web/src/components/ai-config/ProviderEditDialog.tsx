@@ -33,6 +33,7 @@ import {
 } from '@beecount/api-client'
 
 import { useAuth } from '../../context/AuthContext'
+import { useWebConfig } from '../../context/WebConfigContext'
 import {
   type AIProviderTemplate,
   getEffectiveSavedModels,
@@ -41,11 +42,13 @@ import {
   isProviderUnavailable,
   modelSupportsScene,
   primaryCapabilityForModel,
+  resolveProviderTemplate,
   sanitizeDiagnosticError,
   syncLegacyModelsFromSaved,
 } from '../../lib/aiProviderTemplates'
 
 import { ModelDiscoveryDialog } from './ModelDiscoveryDialog'
+import { ProviderLogo } from './ProviderLogo'
 import { formatTestErrorMessage, ProviderTestButton } from './ProviderTestButton'
 
 interface Props {
@@ -73,6 +76,7 @@ export function ProviderEditDialog({
 }: Props) {
   const t = useT()
   const { token } = useAuth()
+  const { aiDomesticOnly } = useWebConfig()
   const isEdit = initial !== null
   const isBuiltIn = initial?.isBuiltIn === true
 
@@ -190,7 +194,15 @@ export function ProviderEditDialog({
     [initial, name, apiKey, baseUrl, legacyModels, isBuiltIn, templateId, protocol, savedModels],
   )
 
-  const unavailable = useMemo(() => isProviderUnavailable(draftProvider), [draftProvider])
+  const unavailable = useMemo(
+    () => isProviderUnavailable(draftProvider, aiDomesticOnly),
+    [draftProvider, aiDomesticOnly],
+  )
+
+  const resolvedTemplate = useMemo(
+    () => template ?? resolveProviderTemplate(draftProvider),
+    [template, draftProvider],
+  )
 
   // 凭证变化 → 清空所有测试结果并中止进行中的批量测试
   useEffect(() => {
@@ -225,7 +237,7 @@ export function ProviderEditDialog({
   const handleAddManualModel = () => {
     const id = manualId.trim()
     if (!id) return
-    if (!isModelAllowed(id)) {
+    if (!isModelAllowed(id, undefined, aiDomesticOnly)) {
       setManualError(t('ai.editor.providers.savedModels.disallowedError') as string)
       return
     }
@@ -319,7 +331,7 @@ export function ProviderEditDialog({
         const r: TestProviderResult = {
           ...raw,
           error_message: raw.error_message
-            ? sanitizeDiagnosticError(raw.error_message)
+            ? sanitizeDiagnosticError(raw.error_message, aiDomesticOnly)
             : raw.error_message,
         }
         setModelTestResults((prev) => ({ ...prev, [model.id]: r }))
@@ -335,7 +347,10 @@ export function ProviderEditDialog({
         const errResult: TestProviderResult = {
           success: false,
           error_code: errorCode,
-          error_message: sanitizeDiagnosticError(err instanceof Error ? err.message : String(err)),
+          error_message: sanitizeDiagnosticError(
+            err instanceof Error ? err.message : String(err),
+            aiDomesticOnly,
+          ),
           latency_ms: 0,
           preview: '',
         }
@@ -362,8 +377,16 @@ export function ProviderEditDialog({
       <Dialog open={open} onOpenChange={(v) => !v && !saving && onClose()}>
         <DialogContent className="flex max-h-[88vh] max-w-lg flex-col gap-0 p-0">
           <DialogHeader className="border-b border-border/60 px-6 py-4">
-            <DialogTitle className="text-base">
-              {isEdit ? t('ai.editor.providers.edit') : t('ai.editor.providers.add')}
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <ProviderLogo
+                template={resolvedTemplate}
+                provider={draftProvider}
+                unavailable={unavailable}
+                size="sm"
+              />
+              <span>
+                {isEdit ? t('ai.editor.providers.edit') : t('ai.editor.providers.add')}
+              </span>
             </DialogTitle>
           </DialogHeader>
 
@@ -581,6 +604,7 @@ export function ProviderEditDialog({
                     } = resolveSavedModelDisplay(
                       model,
                       t('ai.providers.legacyUnavailableName') as string,
+                      aiDomesticOnly,
                     )
                     const thinkingInfo = inferThinkingControl(draftProvider, model.id)
                     const hasThinking =
@@ -671,7 +695,7 @@ export function ProviderEditDialog({
 
                         {testFailed ? (
                           <p className="mt-1 break-words text-[11px] text-destructive">
-                            {formatTestErrorMessage(t, testRes)}
+                            {formatTestErrorMessage(t, testRes, aiDomesticOnly)}
                           </p>
                         ) : null}
                       </div>
@@ -728,8 +752,9 @@ function Field({
 export function resolveSavedModelDisplay(
   model: Pick<AIModelEntry, 'id' | 'displayName'>,
   unavailableLabel: string,
+  domesticOnly = false,
 ): { label: string; subId: string | null; disallowed: boolean } {
-  const disallowed = !isModelAllowed(model.id, model.displayName)
+  const disallowed = !isModelAllowed(model.id, model.displayName, domesticOnly)
   if (disallowed) {
     return { label: unavailableLabel, subId: null, disallowed: true }
   }

@@ -353,13 +353,19 @@ describe('clearUserScopedStorage', () => {
 })
 
 describe('resolveSavedModelDisplay', () => {
-  it('masks disallowed models with neutral placeholder and hides raw id', () => {
-    const blockedId = ['g', 'pt-', 'oss-120b'].join('')
-    const blockedName = ['O', 'pen', 'AI Proxy'].join('')
+  it('shows international models normally when domesticOnly=false and masks them when domesticOnly=true', () => {
     const placeholder = '历史服务商配置'
 
     expect(
-      resolveSavedModelDisplay({ id: blockedId, displayName: blockedName }, placeholder),
+      resolveSavedModelDisplay({ id: 'gpt-4o-mini', displayName: 'GPT-4o mini' }, placeholder, false),
+    ).toEqual({
+      label: 'GPT-4o mini',
+      subId: 'gpt-4o-mini',
+      disallowed: false,
+    })
+
+    expect(
+      resolveSavedModelDisplay({ id: 'gpt-oss-120b', displayName: 'OpenAI Proxy' }, placeholder, true),
     ).toEqual({
       label: placeholder,
       subId: null,
@@ -367,7 +373,7 @@ describe('resolveSavedModelDisplay', () => {
     })
 
     expect(
-      resolveSavedModelDisplay({ id: 'safe-alias', displayName: blockedName }, placeholder),
+      resolveSavedModelDisplay({ id: 'safe-alias', displayName: 'Claude Proxy' }, placeholder, true),
     ).toEqual({
       label: placeholder,
       subId: null,
@@ -375,7 +381,7 @@ describe('resolveSavedModelDisplay', () => {
     })
 
     expect(
-      resolveSavedModelDisplay({ id: 'deepseek-chat', displayName: 'DeepSeek Chat' }, placeholder),
+      resolveSavedModelDisplay({ id: 'deepseek-chat', displayName: 'DeepSeek Chat' }, placeholder, true),
     ).toEqual({
       label: 'DeepSeek Chat',
       subId: 'deepseek-chat',

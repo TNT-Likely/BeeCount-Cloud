@@ -22,6 +22,7 @@ import {
 } from '@beecount/api-client'
 
 import { useAuth } from '../../context/AuthContext'
+import { useWebConfig } from '../../context/WebConfigContext'
 import {
   inferThinkingControl,
   isModelAllowed,
@@ -50,7 +51,7 @@ function cacheKeyFor(provider: AIProvider): string {
   return `${provider.id}:${normalizeBaseUrl(provider.baseUrl)}`
 }
 
-function readCatalogCache(key: string): CachedCatalogEntry | null {
+function readCatalogCache(key: string, domesticOnly: boolean): CachedCatalogEntry | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null
     const raw = window.localStorage.getItem(MODEL_CATALOG_CACHE_KEY)
@@ -61,7 +62,9 @@ function readCatalogCache(key: string): CachedCatalogEntry | null {
     return {
       updatedAt: typeof entry.updatedAt === 'string' ? entry.updatedAt : '',
       listSupported: entry.listSupported,
-      models: entry.models.filter((m) => m && m.id && isModelAllowed(m.id, m.displayName)),
+      models: entry.models.filter(
+        (m) => m && m.id && isModelAllowed(m.id, m.displayName, domesticOnly),
+      ),
     }
   } catch {
     return null
@@ -97,9 +100,13 @@ export function ModelDiscoveryDialog({
 }: Props) {
   const t = useT()
   const { token } = useAuth()
+  const { aiDomesticOnly } = useWebConfig()
 
   const template = useMemo(() => resolveProviderTemplate(provider), [provider])
-  const unavailable = useMemo(() => isProviderUnavailable(provider), [provider])
+  const unavailable = useMemo(
+    () => isProviderUnavailable(provider, aiDomesticOnly),
+    [provider, aiDomesticOnly],
+  )
   const hasCredentials = Boolean(provider.apiKey?.trim() && provider.baseUrl?.trim())
   const cacheKey = useMemo(() => cacheKeyFor(provider), [provider])
 
@@ -130,11 +137,11 @@ export function ModelDiscoveryDialog({
         const v = t(key)
         if (v !== key) localized = v as string
       }
-      const detail = sanitizeDiagnosticError(message)
+      const detail = sanitizeDiagnosticError(message, aiDomesticOnly)
       if (localized && detail) return `${localized} — ${detail.slice(0, 180)}`
       return localized || detail.slice(0, 180) || (t('ai.editor.discover.error.AI_DISCOVER_UNKNOWN') as string)
     },
-    [t],
+    [t, aiDomesticOnly],
   )
 
   const fetchModels = useCallback(async () => {
@@ -162,7 +169,7 @@ export function ModelDiscoveryDialog({
         return
       }
       const allowed = (res.models ?? []).filter(
-        (m) => m && m.id && isModelAllowed(m.id, m.displayName),
+        (m) => m && m.id && isModelAllowed(m.id, m.displayName, aiDomesticOnly),
       )
       const nowIso = new Date().toISOString()
       setDiscovered(allowed)
@@ -195,14 +202,14 @@ export function ModelDiscoveryDialog({
     } finally {
       setLoading(false)
     }
-  }, [unavailable, hasCredentials, token, provider, template, cacheKey, formatDiscoverError])
+  }, [unavailable, hasCredentials, token, provider, template, cacheKey, formatDiscoverError, aiDomesticOnly])
 
   // 打开弹窗时初始化已选、读取缓存;无缓存则自动拉取一次
   useEffect(() => {
     if (!open) return
     const nextChecked = new Map<string, AIModelEntry>()
     for (const m of selectedModels) {
-      if (m.id && isModelAllowed(m.id, m.displayName)) {
+      if (m.id && isModelAllowed(m.id, m.displayName, aiDomesticOnly)) {
         nextChecked.set(m.id, m)
       }
     }
@@ -218,7 +225,7 @@ export function ModelDiscoveryDialog({
     setManualThinking(false)
     setManualError(null)
 
-    const cached = readCatalogCache(cacheKey)
+    const cached = readCatalogCache(cacheKey, aiDomesticOnly)
     if (cached) {
       for (const remote of cached.models) {
         const existing = nextChecked.get(remote.id)
@@ -244,7 +251,7 @@ export function ModelDiscoveryDialog({
   const combinedModels = useMemo(() => {
     const map = new Map<string, AIModelEntry>()
     for (const m of discovered) {
-      if (m.id && isModelAllowed(m.id, m.displayName)) {
+      if (m.id && isModelAllowed(m.id, m.displayName, aiDomesticOnly)) {
         map.set(m.id, m)
       }
     }
@@ -254,7 +261,7 @@ export function ModelDiscoveryDialog({
       }
     }
     return Array.from(map.values())
-  }, [discovered, checkedMap])
+  }, [discovered, checkedMap, aiDomesticOnly])
 
   const filteredModels = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -299,7 +306,7 @@ export function ModelDiscoveryDialog({
   const handleManualAdd = () => {
     const id = manualId.trim()
     if (!id) return
-    if (!isModelAllowed(id)) {
+    if (!isModelAllowed(id, undefined, aiDomesticOnly)) {
       setManualError(t('ai.editor.providers.savedModels.disallowedError') as string)
       return
     }
@@ -521,7 +528,7 @@ export function ModelDiscoveryDialog({
                     </div>
                     {testFailed ? (
                       <p className="mt-1 break-words pl-6 text-[11px] text-destructive">
-                        {formatTestErrorMessage(t, testRes)}
+                        {formatTestErrorMessage(t, testRes, aiDomesticOnly)}
                       </p>
                     ) : null}
                   </div>

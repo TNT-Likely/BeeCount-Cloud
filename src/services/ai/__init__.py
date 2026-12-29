@@ -10,11 +10,14 @@
 """
 from .docs_index import DocsIndex, get_docs_index, reset_docs_index_cache
 from .presets import (
+    ALL_PRESET_TEMPLATES,
     ALL_PROVIDER_TEMPLATES,
     CUSTOM_TEMPLATE,
     DOMESTIC_PRESET_TEMPLATES,
+    INTERNATIONAL_PRESET_TEMPLATES,
     AIProviderTemplate,
     build_thinking_params,
+    get_visible_preset_templates,
     infer_thinking_control,
     is_disallowed_endpoint,
     is_model_allowed,
@@ -50,9 +53,12 @@ __all__ = [
     "reset_docs_index_cache",
     "AIProviderTemplate",
     "DOMESTIC_PRESET_TEMPLATES",
+    "INTERNATIONAL_PRESET_TEMPLATES",
+    "ALL_PRESET_TEMPLATES",
     "CUSTOM_TEMPLATE",
     "ALL_PROVIDER_TEMPLATES",
     "build_thinking_params",
+    "get_visible_preset_templates",
     "infer_thinking_control",
     "is_disallowed_endpoint",
     "is_model_allowed",

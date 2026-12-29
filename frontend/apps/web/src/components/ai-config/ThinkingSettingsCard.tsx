@@ -15,6 +15,7 @@ import type {
   AIThinkingSettings,
 } from '@beecount/api-client'
 
+import { useWebConfig } from '../../context/WebConfigContext'
 import { mergeAiConfig } from '../../lib/aiConfigMerge'
 import {
   inferThinkingControl,
@@ -47,8 +48,12 @@ const ALL_EFFORTS: { value: AIThinkingEffort; labelKey: string }[] = [
 
 export function ThinkingSettingsCard({ config, saving, onSave }: Props) {
   const t = useT()
+  const { aiDomesticOnly } = useWebConfig()
 
-  const activeChat = useMemo(() => resolveActiveSceneSelection(config, 'chat'), [config])
+  const activeChat = useMemo(
+    () => resolveActiveSceneSelection(config, 'chat', aiDomesticOnly),
+    [config, aiDomesticOnly],
+  )
   const inferred = useMemo(
     () =>
       activeChat

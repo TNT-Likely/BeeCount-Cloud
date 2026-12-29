@@ -11,6 +11,7 @@ import { AlertTriangle, Loader2 } from 'lucide-react'
 
 import { type AICapabilityBinding, type AIProvider } from '@beecount/api-client'
 
+import { useWebConfig } from '../../context/WebConfigContext'
 import { capabilitiesBoundTo } from '../../lib/aiConfigMerge'
 import { isProviderUnavailable } from '../../lib/aiProviderTemplates'
 
@@ -36,6 +37,7 @@ export function ProviderDeleteDialog({
   onClose,
 }: Props) {
   const t = useT()
+  const { aiDomesticOnly } = useWebConfig()
   if (!target) return null
 
   const boundCaps = capabilitiesBoundTo(binding, target.id)
@@ -51,7 +53,7 @@ export function ProviderDeleteDialog({
     )
     .join('、')
 
-  const displayName = isProviderUnavailable(target)
+  const displayName = isProviderUnavailable(target, aiDomesticOnly)
     ? (t('ai.providers.legacyUnavailableName') as string)
     : target.name
 

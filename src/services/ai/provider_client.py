@@ -436,7 +436,9 @@ def _rejected_param(payload: dict, status_code: int, body: str) -> str | None:
     # 3) 思考/推理参数的自然语言报错兜底
     if status_code in (400, 422):
         if "reasoning_effort" in payload and (
-            "reasoning effort" in low or "reasoning_effort" in low
+            "reasoning effort" in low
+            or "reasoning_effort" in low
+            or "reasoning" in low
         ):
             return "reasoning_effort"
         if "enable_thinking" in payload and (

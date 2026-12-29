@@ -15,14 +15,18 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from src.config import get_settings
 from src.database import Base, get_db
 from src.main import app
 from src.models import User, UserProfile
 from src.services.ai.presets import (
+    ALL_PRESET_TEMPLATES,
     ALL_PROVIDER_TEMPLATES,
     CUSTOM_TEMPLATE,
     DOMESTIC_PRESET_TEMPLATES,
+    INTERNATIONAL_PRESET_TEMPLATES,
     build_thinking_params,
+    get_visible_preset_templates,
     infer_thinking_control,
     is_disallowed_endpoint,
     is_model_allowed,
@@ -30,6 +34,7 @@ from src.services.ai.presets import (
     normalize_discovered_model,
     provider_has_model_for_kind,
     resolve_model_for_kind,
+    resolve_protocol,
     resolve_template,
     sanitize_error_message,
     thinking_wire_style_for,
@@ -49,32 +54,58 @@ from src.services.ai.provider_client import (
 )
 
 _EXCLUDED_RE = re.compile(
-    r"open[\s_.\-]*ai|chat[\s_\-]?gpt|\bgpt-(?:\d|oss\b)|whisper-1|openrouter|\bgemini\b|generativelanguage\.googleapis\.com",
+    r"open[\s_.\-]*ai|chat[\s_\-]?gpt|\bgpt-(?:\d|oss\b)|whisper-1|"
+    r"anthropic|claude|\bgemini\b|openrouter|\bgrok(?:[-_.\s/\d]|\b)|"
+    r"(?<![a-z0-9])x[\s_.\-]*ai(?![a-z0-9])|groq|generativelanguage\.googleapis\.com",
     re.IGNORECASE,
 )
 
 
-# ── 1. 9 个国内预设 + custom ─────────────────────────────────────────────
+# ── 1. 11 个一线主流预设（6 国内 + 5 国际）+ custom ────────────────────────
 
 
-def test_domestic_presets_catalog_matches_app_contract():
-    assert len(DOMESTIC_PRESET_TEMPLATES) == 9
-    expected_ids = [
+def test_presets_catalog_matches_unified_contract():
+    assert len(DOMESTIC_PRESET_TEMPLATES) == 6
+    expected_domestic_ids = [
         "deepseek",
         "aliyun_bailian",
         "siliconflow",
         "zhipu_glm",
         "kimi",
         "volcengine_ark",
-        "baidu_qianfan",
-        "tencent_hunyuan",
-        "xfyun_spark",
     ]
-    assert [t.id for t in DOMESTIC_PRESET_TEMPLATES] == expected_ids
+    assert [t.id for t in DOMESTIC_PRESET_TEMPLATES] == expected_domestic_ids
+    assert all(t.region == "domestic" for t in DOMESTIC_PRESET_TEMPLATES)
+
+    assert len(INTERNATIONAL_PRESET_TEMPLATES) == 5
+    expected_international_ids = [
+        "openai",
+        "gemini",
+        "openrouter",
+        "xai",
+        "groq",
+    ]
+    assert [t.id for t in INTERNATIONAL_PRESET_TEMPLATES] == expected_international_ids
+    assert all(t.region == "international" for t in INTERNATIONAL_PRESET_TEMPLATES)
+
+    assert len(ALL_PRESET_TEMPLATES) == 11
+    assert [t.id for t in ALL_PRESET_TEMPLATES] == expected_domestic_ids + expected_international_ids
     assert CUSTOM_TEMPLATE.id == "custom"
     assert CUSTOM_TEMPLATE.is_custom is True
-    assert set(ALL_PROVIDER_TEMPLATES.keys()) == set(expected_ids) | {"custom"}
+    assert set(ALL_PROVIDER_TEMPLATES.keys()) == set(expected_domestic_ids + expected_international_ids) | {"custom"}
+    # 已移除的预设不再在目录中（存量配置走 standardChat 兼容）
+    for removed in ("anthropic", "baidu_qianfan", "tencent_hunyuan", "xfyun_spark"):
+        assert removed not in ALL_PROVIDER_TEMPLATES
 
+    # 区域开关可见目录：默认 False -> 全部 11 家；True -> 仅 6 家国内
+    assert get_settings().ai_domestic_only is False
+    assert [t.id for t in get_visible_preset_templates()] == expected_domestic_ids + expected_international_ids
+    assert [t.id for t in get_visible_preset_templates(domestic_only=False)] == (
+        expected_domestic_ids + expected_international_ids
+    )
+    assert [t.id for t in get_visible_preset_templates(domestic_only=True)] == expected_domestic_ids
+
+    # 国内预设关键字段
     assert ALL_PROVIDER_TEMPLATES["deepseek"].base_url == "https://api.deepseek.com"
     assert ALL_PROVIDER_TEMPLATES["deepseek"].thinking_wire_style == "thinkingObject"
     assert ALL_PROVIDER_TEMPLATES["deepseek"].default_text_model == "deepseek-chat"
@@ -88,11 +119,35 @@ def test_domestic_presets_catalog_matches_app_contract():
     assert ALL_PROVIDER_TEMPLATES["zhipu_glm"].thinking_wire_style == "thinkingObject"
 
     assert ALL_PROVIDER_TEMPLATES["volcengine_ark"].discovery_style == "endpointIdOrModels"
-    assert ALL_PROVIDER_TEMPLATES["xfyun_spark"].thinking_wire_style == "none"
-    assert ALL_PROVIDER_TEMPLATES["xfyun_spark"].default_text_model == "4.0Ultra"
 
-    # 任何预设中都不得出现受限品牌词
-    for tpl in ALL_PROVIDER_TEMPLATES.values():
+    # 国际预设关键字段
+    assert ALL_PROVIDER_TEMPLATES["openai"].base_url == "https://api.openai.com/v1"
+    assert ALL_PROVIDER_TEMPLATES["openai"].thinking_wire_style == "reasoningEffort"
+    assert ALL_PROVIDER_TEMPLATES["openai"].default_text_model == "gpt-4o-mini"
+    assert ALL_PROVIDER_TEMPLATES["openai"].default_vision_model == "gpt-4o-mini"
+    assert ALL_PROVIDER_TEMPLATES["openai"].default_audio_model == "whisper-1"
+
+    assert ALL_PROVIDER_TEMPLATES["gemini"].base_url == "https://generativelanguage.googleapis.com/v1beta/openai"
+    assert ALL_PROVIDER_TEMPLATES["gemini"].thinking_wire_style == "reasoningEffort"
+    assert ALL_PROVIDER_TEMPLATES["gemini"].default_text_model == "gemini-2.5-flash"
+    assert ALL_PROVIDER_TEMPLATES["gemini"].default_vision_model == "gemini-2.5-flash"
+
+    assert ALL_PROVIDER_TEMPLATES["openrouter"].base_url == "https://openrouter.ai/api/v1"
+    assert ALL_PROVIDER_TEMPLATES["openrouter"].thinking_wire_style == "reasoningEffort"
+    assert ALL_PROVIDER_TEMPLATES["openrouter"].default_text_model == "openai/gpt-4o-mini"
+
+    assert ALL_PROVIDER_TEMPLATES["xai"].base_url == "https://api.x.ai/v1"
+    assert ALL_PROVIDER_TEMPLATES["xai"].thinking_wire_style == "reasoningEffort"
+    assert ALL_PROVIDER_TEMPLATES["xai"].default_text_model == "grok-3-mini"
+    assert ALL_PROVIDER_TEMPLATES["xai"].default_vision_model == "grok-2-vision-1212"
+
+    assert ALL_PROVIDER_TEMPLATES["groq"].base_url == "https://api.groq.com/openai/v1"
+    assert ALL_PROVIDER_TEMPLATES["groq"].thinking_wire_style == "reasoningEffort"
+    assert ALL_PROVIDER_TEMPLATES["groq"].default_text_model == "llama-3.3-70b-versatile"
+    assert ALL_PROVIDER_TEMPLATES["groq"].default_audio_model == "whisper-large-v3-turbo"
+
+    # 国内预设中不得出现受限国际品牌词
+    for tpl in (*DOMESTIC_PRESET_TEMPLATES, CUSTOM_TEMPLATE):
         combined = " ".join(
             [
                 tpl.id,
@@ -106,6 +161,16 @@ def test_domestic_presets_catalog_matches_app_contract():
         )
         assert not _EXCLUDED_RE.search(combined), f"preset {tpl.id} leaked excluded token"
 
+    # 存量被移除预设继续向后兼容 standardChat
+    for legacy_id, legacy_url in (
+        ("baidu_qianfan", "https://qianfan.baidubce.com/v2"),
+        ("tencent_hunyuan", "https://api.hunyuan.cloud.tencent.com/v1"),
+        ("xfyun_spark", "https://spark-api-open.xf-yun.com/v1"),
+    ):
+        legacy_cfg = {"id": legacy_id, "templateId": legacy_id, "baseUrl": legacy_url}
+        assert resolve_protocol(legacy_cfg) == "standardChat"
+        assert thinking_wire_style_for(legacy_cfg) == "enableThinkingBool"
+
 
 @pytest.mark.parametrize(
     "url,expected_id,expected_wire",
@@ -116,9 +181,11 @@ def test_domestic_presets_catalog_matches_app_contract():
         ("https://open.bigmodel.cn/api/paas/v4", "zhipu_glm", "thinkingObject"),
         ("https://api.moonshot.cn/v1", "kimi", "thinkingObject"),
         ("https://ark.cn-beijing.volces.com/api/v3", "volcengine_ark", "thinkingObject"),
-        ("https://qianfan.baidubce.com/v2", "baidu_qianfan", "enableThinkingBool"),
-        ("https://api.hunyuan.cloud.tencent.com/v1", "tencent_hunyuan", "enableThinkingBool"),
-        ("https://spark-api-open.xf-yun.com/v1", "xfyun_spark", "none"),
+        ("https://api.openai.com/v1", "openai", "reasoningEffort"),
+        ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini", "reasoningEffort"),
+        ("https://openrouter.ai/api/v1", "openrouter", "reasoningEffort"),
+        ("https://api.x.ai/v1", "xai", "reasoningEffort"),
+        ("https://api.groq.com/openai/v1", "groq", "reasoningEffort"),
     ],
 )
 def test_resolve_template_and_wire_style_from_base_url(url, expected_id, expected_wire):
@@ -128,30 +195,88 @@ def test_resolve_template_and_wire_style_from_base_url(url, expected_id, expecte
     assert thinking_wire_style_for({"baseUrl": url}) == expected_wire
 
 
-# ── 2. 国内合规与错误信息脱敏 ────────────────────────────────────────────
+def test_resolve_template_does_not_false_match_x_ai_suffix():
+    assert resolve_template(base_url="https://api.max.ai/v1") is None
 
 
-def test_domestic_compliance_helpers():
+# ── 2. 可选国内合规开关（AI_DOMESTIC_ONLY）与错误信息脱敏 ──────────────────
+
+
+def test_compliance_helpers_default_global_vs_domestic_only(monkeypatch):
+    # 默认 AI_DOMESTIC_ONLY=False：全部 11 家国内外服务商与模型均放行
+    assert get_settings().ai_domestic_only is False
+    for model in (
+        "deepseek-chat",
+        "qwen-plus",
+        "gpt-4o-mini",
+        "gpt-oss-120b",
+        "whisper-1",
+        "claude-sonnet-4-5",
+        "gemini-2.5-flash",
+        "grok-3-mini",
+        "llama-3.3-70b-versatile",
+    ):
+        assert is_model_allowed(model) is True
+
+    for endpoint in (
+        "https://api.deepseek.com",
+        "https://api.openai.com/v1",
+        "https://api.anthropic.com/v1",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+        "https://openrouter.ai/api/v1",
+        "https://api.x.ai/v1",
+        "https://api.groq.com/openai/v1",
+    ):
+        assert is_disallowed_endpoint(endpoint) is False
+
+    assert is_provider_unavailable({"id": "openai", "baseUrl": "https://api.openai.com/v1"}) is False
+    assert is_provider_unavailable({"id": "gemini", "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai"}) is False
+    raw_err = "Failed calling api.openai.com for gpt-4o"
+    assert sanitize_error_message(raw_err) == raw_err
+
+    # 显式开启 AI_DOMESTIC_ONLY=True：严格拦截全部 6 家国际品牌与域名（含 anthropic/claude）
+    monkeypatch.setattr(get_settings(), "ai_domestic_only", True)
     assert is_model_allowed("deepseek-chat") is True
     assert is_model_allowed("qwen-plus", "通义千问 Plus") is True
-    assert is_model_allowed("gpt-4o") is False
-    assert is_model_allowed("gpt-oss") is False
-    assert is_model_allowed("gpt-oss-120b") is False
-    assert is_model_allowed("custom/GPT-OSS-20B") is False
-    assert is_model_allowed("whisper-1") is False
-    assert is_model_allowed("gemini-2.5-flash") is False
+    for blocked_model in (
+        "gpt-4o",
+        "gpt-4o-mini",
+        "gpt-oss",
+        "gpt-oss-120b",
+        "custom/GPT-OSS-20B",
+        "whisper-1",
+        "claude-sonnet-4-5",
+        "anthropic/claude-3.7-sonnet",
+        "gemini-2.5-flash",
+        "grok-3-mini",
+        "grok-2-vision-1212",
+        "xai/model-1",
+        "groq/llama3",
+    ):
+        assert is_model_allowed(blocked_model) is False, blocked_model
     assert is_model_allowed("safe-id", "OpenAI Mirror") is False
     assert is_model_allowed("custom", "ChatGPT") is False
+    assert is_model_allowed("custom", "Claude Mirror") is False
 
-    assert is_disallowed_endpoint("https://api.openai.com/v1") is True
-    assert is_disallowed_endpoint("https://sub.openai.com/v1") is True
-    assert is_disallowed_endpoint("https://openrouter.ai/api/v1") is True
-    assert is_disallowed_endpoint("https://generativelanguage.googleapis.com/v1beta") is True
+    for blocked_url in (
+        "https://api.openai.com/v1",
+        "https://sub.openai.com/v1",
+        "https://api.anthropic.com/v1",
+        "https://openrouter.ai/api/v1",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+        "https://api.x.ai/v1",
+        "https://api.groq.com/openai/v1",
+    ):
+        assert is_disallowed_endpoint(blocked_url) is True, blocked_url
     assert is_disallowed_endpoint("https://api.deepseek.com") is False
+    assert is_disallowed_endpoint("https://api.max.ai/v1") is False
 
     assert is_provider_unavailable({"id": "beecount_on_device", "baseUrl": ""}) is False
     assert is_provider_unavailable({"id": "deepseek", "baseUrl": "https://api.deepseek.com"}) is False
     assert is_provider_unavailable({"id": "openai", "baseUrl": "https://proxy.example.cn/v1"}) is True
+    assert is_provider_unavailable({"id": "anthropic", "baseUrl": "https://proxy.example.cn/v1"}) is True
+    assert is_provider_unavailable({"id": "xai", "baseUrl": "https://proxy.example.cn/v1"}) is True
+    assert is_provider_unavailable({"id": "groq", "baseUrl": "https://proxy.example.cn/v1"}) is True
     assert is_provider_unavailable({"id": "p1", "name": "My OpenRouter", "baseUrl": "https://x.cn/v1"}) is True
     assert is_provider_unavailable(
         {
@@ -162,9 +287,17 @@ def test_domestic_compliance_helpers():
     ) is True
 
     sanitized = sanitize_error_message(
-        "Failed calling https://generativelanguage.googleapis.com and api.openai.com for gpt-4o / gpt-oss-120b / Gemini / OpenRouter"
+        "Failed calling https://generativelanguage.googleapis.com, api.openai.com, "
+        "api.anthropic.com, api.x.ai and api.groq.com for gpt-4o / gpt-oss-120b / "
+        "Claude / Gemini / OpenRouter / Grok"
     )
     assert not _EXCLUDED_RE.search(sanitized), sanitized
+
+    # 显式传参 domestic_only=False 可覆盖全局开关
+    assert is_model_allowed("gpt-4o", domestic_only=False) is True
+    assert is_disallowed_endpoint("https://api.openai.com/v1", domestic_only=False) is False
+    assert is_provider_unavailable({"id": "openai"}, domestic_only=False) is False
+    assert sanitize_error_message(raw_err, domestic_only=False) == raw_err
 
 
 # ── 3. 思考控制推导与 build_thinking_params 矩阵 ──────────────────────────
@@ -175,6 +308,19 @@ def test_infer_thinking_control_heuristics_and_saved_override():
     assert infer_thinking_control(None, "deepseek-r1-distill") == ("fixedOn", ())
     assert infer_thinking_control(None, "qwq-32b") == ("fixedOn", ())
     assert infer_thinking_control(None, "doubao-1.5-thinking") == ("fixedOn", ())
+
+    for model in (
+        "o1",
+        "o1-mini",
+        "o3",
+        "o3-mini",
+        "o4-mini",
+        "openai/o4-mini",
+        "gpt-5",
+        "gpt-5-mini",
+        "grok-3-mini",
+    ):
+        assert infer_thinking_control(None, model) == ("effortLevels", ("low", "high")), model
 
     for model in (
         "Qwen/Qwen3-8B",
@@ -192,10 +338,17 @@ def test_infer_thinking_control_heuristics_and_saved_override():
         "doubao-seed-1.6",
         "hunyuan-t1",
         "ernie-x1-turbo",
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "claude-3-7-sonnet-20250219",
+        "anthropic/claude-3.7-sonnet",
+        "claude-sonnet-4-5",
+        "claude-opus-4-1",
     ):
         assert infer_thinking_control(None, model) == ("toggle", ()), model
 
-    assert infer_thinking_control(None, "glm-4-flash") == ("unsupported", ())
+    for model in ("glm-4-flash", "gpt-4o-mini", "llama-3.3-70b-versatile", "audio1", "pro1"):
+        assert infer_thinking_control(None, model) == ("unsupported", ()), model
 
     provider = {
         "id": "custom_p",
@@ -229,10 +382,15 @@ def test_build_thinking_params_full_matrix():
         "templateId": "aliyun_bailian",
         "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
     }
-    spark = {
-        "id": "xfyun_spark",
-        "templateId": "xfyun_spark",
-        "baseUrl": "https://spark-api-open.xf-yun.com/v1",
+    openai = {
+        "id": "openai",
+        "templateId": "openai",
+        "baseUrl": "https://api.openai.com/v1",
+    }
+    gemini = {
+        "id": "gemini",
+        "templateId": "gemini",
+        "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
     }
     custom = {
         "id": "custom_1",
@@ -315,12 +473,72 @@ def test_build_thinking_params_full_matrix():
         thinking_control="effortLevels",
     ) == {"enable_thinking": True, "reasoning_effort": "high"}
 
-    # none wire style (讯飞星火) → {}
+    # reasoningEffort: OpenAI / Gemini / xAI / OpenRouter / Groq
     assert build_thinking_params(
-        provider_dict=spark,
-        model_id="4.0Ultra",
+        provider_dict=openai,
+        model_id="o4-mini",
+        mode="on",
+        effort="low",
+    ) == {"reasoning_effort": "low"}
+    assert build_thinking_params(
+        provider_dict=openai,
+        model_id="o4-mini",
+        mode="on",
+        effort="high",
+    ) == {"reasoning_effort": "high"}
+    assert build_thinking_params(
+        provider_dict=openai,
+        model_id="o4-mini",
+        mode="on",
+        effort="max",
+    ) == {"reasoning_effort": "high"}
+    assert build_thinking_params(
+        provider_dict=openai,
+        model_id="o4-mini",
+        mode="off",
+    ) == {"reasoning_effort": "none"}
+    assert build_thinking_params(
+        provider_dict=openai,
+        model_id="o4-mini",
+        mode="followModel",
+    ) == {}
+    # 已知国际预设下非推理模型 unsupported → {}
+    assert build_thinking_params(
+        provider_dict=openai,
+        model_id="gpt-4o-mini",
+        mode="on",
+    ) == {}
+    assert build_thinking_params(
+        provider_dict=openai,
+        model_id="gpt-4o-mini",
+        mode="off",
+    ) == {}
+    # Gemini 2.5 toggle
+    assert build_thinking_params(
+        provider_dict=gemini,
+        model_id="gemini-2.5-flash",
+        mode="on",
+        effort="low",
+    ) == {"reasoning_effort": "low"}
+    assert build_thinking_params(
+        provider_dict=gemini,
+        model_id="gemini-2.5-flash",
+        mode="off",
+    ) == {"reasoning_effort": "none"}
+    # fixedOn 在 reasoningEffort 下依然不发参数
+    assert build_thinking_params(
+        provider_dict=openai,
+        model_id="deepseek-reasoner",
+        mode="off",
+    ) == {}
+
+    # none wire style → {}
+    assert build_thinking_params(
+        provider_dict=custom,
+        model_id="my-model",
         mode="on",
         thinking_control="toggle",
+        thinking_wire_style="none",
     ) == {}
 
 
@@ -455,7 +673,7 @@ def test_chat_falls_back_to_text_provider_and_defaults_thinking():
     assert text_cfg.thinking_mode == "off"
 
 
-def test_on_device_and_unavailable_providers_rejected():
+def test_on_device_and_unavailable_providers_rejected(monkeypatch):
     user = SimpleNamespace(id="u-1")
     on_device_profile = _profile_with(
         {
@@ -476,25 +694,36 @@ def test_on_device_and_unavailable_providers_rejected():
     with pytest.raises(NoVisionProviderError):
         resolve_vision_provider(user, on_device_profile)
 
-    unavailable_profile = _profile_with(
+    international_profile = _profile_with(
         {
             "providers": [
                 {
-                    "id": "legacy_ext",
+                    "id": "openai",
+                    "templateId": "openai",
                     "apiKey": "sk-x",
                     "baseUrl": "https://api.openai.com/v1",
-                    "textModel": "gpt-4o",
-                    "visionModel": "gpt-4o",
+                    "textModel": "gpt-4o-mini",
+                    "visionModel": "gpt-4o-mini",
                 }
             ],
-            "binding": {"textProviderId": "legacy_ext", "visionProviderId": "legacy_ext"},
+            "binding": {"textProviderId": "openai", "visionProviderId": "openai"},
         }
     )
+    # 默认 AI_DOMESTIC_ONLY=False：国际服务商正常解析可用
+    chat_cfg = resolve_text_provider(user, international_profile)
+    assert chat_cfg.provider_id == "openai"
+    assert chat_cfg.model == "gpt-4o-mini"
+    assert chat_cfg.thinking_wire_style == "reasoningEffort"
+    vision_cfg = resolve_vision_provider(user, international_profile)
+    assert vision_cfg.provider_id == "openai"
+
+    # 开启 AI_DOMESTIC_ONLY=True：国际服务商被拒绝且不泄露品牌词
+    monkeypatch.setattr(get_settings(), "ai_domestic_only", True)
     with pytest.raises(NoChatProviderError) as exc1:
-        resolve_text_provider(user, unavailable_profile)
+        resolve_text_provider(user, international_profile)
     assert not _EXCLUDED_RE.search(str(exc1.value))
     with pytest.raises(NoVisionProviderError) as exc2:
-        resolve_vision_provider(user, unavailable_profile)
+        resolve_vision_provider(user, international_profile)
     assert not _EXCLUDED_RE.search(str(exc2.value))
 
 
@@ -739,8 +968,8 @@ def test_parse_tx_text_uses_text_provider_independently_of_chat_and_defaults_boo
         app.dependency_overrides.clear()
 
 
-def test_stream_chat_completion_strips_thinking_and_sanitizes_errors():
-    """流式调用同样支持自适应剥离 thinking 参数，且失败错误文案脱敏。"""
+def test_stream_chat_completion_strips_thinking_and_sanitizes_errors(monkeypatch):
+    """流式调用同样支持自适应剥离 thinking 参数，且国内模式下失败错误文案脱敏。"""
     calls: list[dict] = []
 
     class FakeResp:
@@ -799,7 +1028,9 @@ def test_stream_chat_completion_strips_thinking_and_sanitizes_errors():
     assert "thinking" in calls[0]
     assert "thinking" not in calls[1]
 
-    # 校验流式报错也会清洗受限品牌词
+    # 国内合规模式下校验流式报错也会清洗受限品牌词
+    monkeypatch.setattr(get_settings(), "ai_domestic_only", True)
+
     def fake_stream_err(self, method, url, headers=None, json=None, **_):
         return FakeResp(401, '{"error":"OpenAI key invalid at api.openai.com"}')
 
@@ -809,7 +1040,9 @@ def test_stream_chat_completion_strips_thinking_and_sanitizes_errors():
     assert not _EXCLUDED_RE.search(str(exc_info.value)), str(exc_info.value)
 
 
-def test_call_chat_json_sanitizes_upstream_error_message():
+def test_call_chat_json_sanitizes_upstream_error_message(monkeypatch):
+    monkeypatch.setattr(get_settings(), "ai_domestic_only", True)
+
     async def fake_post(self, url, **_):
         return httpx.Response(500, text="OpenRouter failed forwarding gpt-4o to api.openai.com")
 

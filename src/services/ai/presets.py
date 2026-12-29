@@ -1,8 +1,8 @@
-"""国内主流 AI 服务商预设目录、合规模板过滤与思考参数协议映射。
+"""主流 AI 服务商预设目录（6 国内 + 5 国际）、可选国内合规过滤与思考参数协议映射。
 
 与 BeeCount App (`lib/ai/providers/ai_provider_templates.dart` /
 `ai_domestic_compliance.dart` / `ai_provider_factory.dart` /
-`ai_model_discovery_service.dart`) 保持 100% 跨端对齐。
+`ai_model_discovery_service.dart`) 保持跨端对齐。
 """
 from __future__ import annotations
 
@@ -15,7 +15,8 @@ from typing import Any, Literal
 from urllib.parse import urlparse
 
 ProviderProtocol = Literal["standardChat", "zhipu", "onDevice"]
-ThinkingWireStyle = Literal["thinkingObject", "enableThinkingBool", "none"]
+ProviderRegion = Literal["domestic", "international"]
+ThinkingWireStyle = Literal["thinkingObject", "enableThinkingBool", "reasoningEffort", "none"]
 DiscoveryStyle = Literal["standardModelsEndpoint", "endpointIdOrModels"]
 ThinkingControl = Literal["unknown", "unsupported", "toggle", "effortLevels", "fixedOn"]
 ThinkingEffort = Literal["low", "high", "max"]
@@ -45,6 +46,7 @@ class AIProviderTemplate:
     base_url: str
     protocol: ProviderProtocol
     thinking_wire_style: ThinkingWireStyle
+    region: ProviderRegion = "domestic"
     discovery_style: DiscoveryStyle = "standardModelsEndpoint"
     default_text_model: str = ""
     default_vision_model: str = ""
@@ -52,7 +54,7 @@ class AIProviderTemplate:
     is_custom: bool = False
 
 
-# ── 9 个国内预设服务商 + custom ────────────────────────────────────────────
+# ── 11 个一线主流预设服务商（6 国内 + 5 国际）+ custom ─────────────────────
 
 DEEPSEEK_TEMPLATE = AIProviderTemplate(
     id="deepseek",
@@ -61,6 +63,7 @@ DEEPSEEK_TEMPLATE = AIProviderTemplate(
     base_url="https://api.deepseek.com",
     protocol="standardChat",
     thinking_wire_style="thinkingObject",
+    region="domestic",
     default_text_model="deepseek-chat",
 )
 
@@ -71,6 +74,7 @@ ALIYUN_BAILIAN_TEMPLATE = AIProviderTemplate(
     base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
     protocol="standardChat",
     thinking_wire_style="enableThinkingBool",
+    region="domestic",
     default_text_model="qwen-plus",
     default_vision_model="qwen-vl-plus",
 )
@@ -82,6 +86,7 @@ SILICONFLOW_TEMPLATE = AIProviderTemplate(
     base_url="https://api.siliconflow.cn/v1",
     protocol="standardChat",
     thinking_wire_style="enableThinkingBool",
+    region="domestic",
     default_text_model="Qwen/Qwen3-8B",
     default_vision_model="Qwen/Qwen2.5-VL-7B-Instruct",
     default_audio_model="FunAudioLLM/SenseVoiceSmall",
@@ -94,6 +99,7 @@ ZHIPU_GLM_TEMPLATE = AIProviderTemplate(
     base_url="https://open.bigmodel.cn/api/paas/v4",
     protocol="zhipu",
     thinking_wire_style="thinkingObject",
+    region="domestic",
     default_text_model="glm-4-flash",
     default_vision_model="glm-4v-flash",
     default_audio_model="glm-4-voice",
@@ -106,6 +112,7 @@ KIMI_TEMPLATE = AIProviderTemplate(
     base_url="https://api.moonshot.cn/v1",
     protocol="standardChat",
     thinking_wire_style="thinkingObject",
+    region="domestic",
     default_text_model="kimi-k2.5",
 )
 
@@ -116,37 +123,68 @@ VOLCENGINE_ARK_TEMPLATE = AIProviderTemplate(
     base_url="https://ark.cn-beijing.volces.com/api/v3",
     protocol="standardChat",
     thinking_wire_style="thinkingObject",
+    region="domestic",
     discovery_style="endpointIdOrModels",
 )
 
-BAIDU_QIANFAN_TEMPLATE = AIProviderTemplate(
-    id="baidu_qianfan",
-    name="百度千帆",
-    subtitle="文心 · ERNIE",
-    base_url="https://qianfan.baidubce.com/v2",
+OPENAI_TEMPLATE = AIProviderTemplate(
+    id="openai",
+    name="OpenAI",
+    subtitle="GPT · o3 / o4-mini",
+    base_url="https://api.openai.com/v1",
     protocol="standardChat",
-    thinking_wire_style="enableThinkingBool",
-    default_text_model="ernie-4.5-turbo-128k",
+    thinking_wire_style="reasoningEffort",
+    region="international",
+    default_text_model="gpt-4o-mini",
+    default_vision_model="gpt-4o-mini",
+    default_audio_model="whisper-1",
 )
 
-TENCENT_HUNYUAN_TEMPLATE = AIProviderTemplate(
-    id="tencent_hunyuan",
-    name="腾讯混元",
-    subtitle="混元 · Hunyuan",
-    base_url="https://api.hunyuan.cloud.tencent.com/v1",
+GEMINI_TEMPLATE = AIProviderTemplate(
+    id="gemini",
+    name="Gemini",
+    subtitle="Google AI",
+    base_url="https://generativelanguage.googleapis.com/v1beta/openai",
     protocol="standardChat",
-    thinking_wire_style="enableThinkingBool",
-    default_text_model="hunyuan-turbo",
+    thinking_wire_style="reasoningEffort",
+    region="international",
+    default_text_model="gemini-2.5-flash",
+    default_vision_model="gemini-2.5-flash",
 )
 
-XFYUN_SPARK_TEMPLATE = AIProviderTemplate(
-    id="xfyun_spark",
-    name="讯飞星火",
-    subtitle="星火 · Spark",
-    base_url="https://spark-api-open.xf-yun.com/v1",
+OPENROUTER_TEMPLATE = AIProviderTemplate(
+    id="openrouter",
+    name="OpenRouter",
+    subtitle="聚合路由 · 多模型",
+    base_url="https://openrouter.ai/api/v1",
     protocol="standardChat",
-    thinking_wire_style="none",
-    default_text_model="4.0Ultra",
+    thinking_wire_style="reasoningEffort",
+    region="international",
+    default_text_model="openai/gpt-4o-mini",
+)
+
+XAI_TEMPLATE = AIProviderTemplate(
+    id="xai",
+    name="xAI",
+    subtitle="Grok",
+    base_url="https://api.x.ai/v1",
+    protocol="standardChat",
+    thinking_wire_style="reasoningEffort",
+    region="international",
+    default_text_model="grok-3-mini",
+    default_vision_model="grok-2-vision-1212",
+)
+
+GROQ_TEMPLATE = AIProviderTemplate(
+    id="groq",
+    name="Groq",
+    subtitle="高速推理 · Llama / Whisper",
+    base_url="https://api.groq.com/openai/v1",
+    protocol="standardChat",
+    thinking_wire_style="reasoningEffort",
+    region="international",
+    default_text_model="llama-3.3-70b-versatile",
+    default_audio_model="whisper-large-v3-turbo",
 )
 
 CUSTOM_TEMPLATE = AIProviderTemplate(
@@ -156,6 +194,7 @@ CUSTOM_TEMPLATE = AIProviderTemplate(
     base_url="",
     protocol="standardChat",
     thinking_wire_style="enableThinkingBool",
+    region="domestic",
     discovery_style="standardModelsEndpoint",
     is_custom=True,
 )
@@ -167,12 +206,22 @@ DOMESTIC_PRESET_TEMPLATES: tuple[AIProviderTemplate, ...] = (
     ZHIPU_GLM_TEMPLATE,
     KIMI_TEMPLATE,
     VOLCENGINE_ARK_TEMPLATE,
-    BAIDU_QIANFAN_TEMPLATE,
-    TENCENT_HUNYUAN_TEMPLATE,
-    XFYUN_SPARK_TEMPLATE,
 )
 
-_PRESETS_BY_ID: dict[str, AIProviderTemplate] = {t.id: t for t in DOMESTIC_PRESET_TEMPLATES}
+INTERNATIONAL_PRESET_TEMPLATES: tuple[AIProviderTemplate, ...] = (
+    OPENAI_TEMPLATE,
+    GEMINI_TEMPLATE,
+    OPENROUTER_TEMPLATE,
+    XAI_TEMPLATE,
+    GROQ_TEMPLATE,
+)
+
+ALL_PRESET_TEMPLATES: tuple[AIProviderTemplate, ...] = (
+    *DOMESTIC_PRESET_TEMPLATES,
+    *INTERNATIONAL_PRESET_TEMPLATES,
+)
+
+_PRESETS_BY_ID: dict[str, AIProviderTemplate] = {t.id: t for t in ALL_PRESET_TEMPLATES}
 ALL_PROVIDER_TEMPLATES: dict[str, AIProviderTemplate] = {
     **_PRESETS_BY_ID,
     CUSTOM_TEMPLATE.id: CUSTOM_TEMPLATE,
@@ -185,16 +234,22 @@ _URL_TEMPLATE_HINTS: tuple[tuple[str, AIProviderTemplate], ...] = (
     ("bigmodel.cn", ZHIPU_GLM_TEMPLATE),
     ("moonshot.cn", KIMI_TEMPLATE),
     ("volces.com", VOLCENGINE_ARK_TEMPLATE),
-    ("baidubce.com", BAIDU_QIANFAN_TEMPLATE),
-    ("hunyuan.cloud.tencent.com", TENCENT_HUNYUAN_TEMPLATE),
-    ("xf-yun.com", XFYUN_SPARK_TEMPLATE),
+    ("generativelanguage.googleapis.com", GEMINI_TEMPLATE),
+    ("openai.com", OPENAI_TEMPLATE),
+    ("openrouter.ai", OPENROUTER_TEMPLATE),
+    ("api.x.ai", XAI_TEMPLATE),
+    ("://x.ai", XAI_TEMPLATE),
+    (".x.ai", XAI_TEMPLATE),
+    ("groq.com", GROQ_TEMPLATE),
 )
 
 
-# ── 国内合规校验与错误信息脱敏 ────────────────────────────────────────────
+# ── 可选国内合规校验与错误信息脱敏（受 AI_DOMESTIC_ONLY 控制）───────────────
 
 _EXCLUDED_BRAND_RE = re.compile(
-    r"open[\s_.\-]*ai|chat[\s_\-]?gpt|\bgpt-(?:\d|oss\b)|whisper-1|openrouter|\bgemini\b",
+    r"open[\s_.\-]*ai|chat[\s_\-]?gpt|\bgpt-(?:\d|oss\b)|whisper-1|"
+    r"anthropic|claude|\bgemini\b|openrouter|\bgrok(?:[-_.\s/\d]|\b)|"
+    r"(?<![a-z0-9])x[\s_.\-]*ai(?![a-z0-9])|groq",
     re.IGNORECASE,
 )
 
@@ -202,9 +257,15 @@ _EXCLUDED_HOSTS: frozenset[str] = frozenset(
     {
         "api.openai.com",
         "openai.com",
+        "api.anthropic.com",
+        "anthropic.com",
+        "generativelanguage.googleapis.com",
         "openrouter.ai",
         "api.openrouter.ai",
-        "generativelanguage.googleapis.com",
+        "api.x.ai",
+        "x.ai",
+        "api.groq.com",
+        "groq.com",
     }
 )
 
@@ -214,15 +275,42 @@ _EXCLUDED_HOSTS_RE = re.compile(
 )
 
 
-def contains_disallowed_brand(text: str | None) -> bool:
-    """判断字符串是否包含当前发行目录不支持的品牌或模型标识。"""
+def _effective_domestic_only(domestic_only: bool | None = None) -> bool:
+    if domestic_only is not None:
+        return domestic_only
+    from ...config import get_settings
+
+    return get_settings().ai_domestic_only
+
+
+def get_visible_preset_templates(
+    domestic_only: bool | None = None,
+) -> tuple[AIProviderTemplate, ...]:
+    """按区域开关返回当前可见预设服务商目录。"""
+    if _effective_domestic_only(domestic_only):
+        return DOMESTIC_PRESET_TEMPLATES
+    return ALL_PRESET_TEMPLATES
+
+
+def contains_disallowed_brand(
+    text: str | None,
+    domestic_only: bool | None = None,
+) -> bool:
+    """判断字符串在启用国内合规模式时是否命中受限国际品牌或模型标识。"""
+    if not _effective_domestic_only(domestic_only):
+        return False
     if not text or not text.strip():
         return False
     return bool(_EXCLUDED_BRAND_RE.search(text))
 
 
-def is_disallowed_endpoint(base_url: str | None) -> bool:
-    """判断服务地址是否指向当前发行目录不支持的上游域名。"""
+def is_disallowed_endpoint(
+    base_url: str | None,
+    domestic_only: bool | None = None,
+) -> bool:
+    """判断服务地址在启用国内合规模式时是否指向受限国际上游域名。"""
+    if not _effective_domestic_only(domestic_only):
+        return False
     if not base_url or not base_url.strip():
         return False
     trimmed = base_url.strip()
@@ -238,36 +326,47 @@ def is_disallowed_endpoint(base_url: str | None) -> bool:
     return False
 
 
-def is_model_allowed(model_id: str | None, display_name: str = "") -> bool:
-    """判断模型 ID / 显示名是否允许出现在当前发行目录与选择列表中。"""
-    if contains_disallowed_brand(model_id):
+def is_model_allowed(
+    model_id: str | None,
+    display_name: str = "",
+    domestic_only: bool | None = None,
+) -> bool:
+    """判断模型 ID / 显示名是否允许出现在当前目录与选择列表中。"""
+    if not _effective_domestic_only(domestic_only):
+        return True
+    if contains_disallowed_brand(model_id, domestic_only=True):
         return False
-    if display_name and contains_disallowed_brand(display_name):
+    if display_name and contains_disallowed_brand(display_name, domestic_only=True):
         return False
     return True
 
 
-def is_provider_unavailable(provider_dict: dict[str, Any] | None) -> bool:
-    """判断服务商配置是否属于当前发行目录不可用的历史/外部配置。"""
+def is_provider_unavailable(
+    provider_dict: dict[str, Any] | None,
+    domestic_only: bool | None = None,
+) -> bool:
+    """判断服务商配置是否属于当前模式下不可用的受限配置。"""
     if not isinstance(provider_dict, dict):
+        return False
+    if not _effective_domestic_only(domestic_only):
         return False
     provider_id = str(provider_dict.get("id") or "").strip()
     protocol = str(provider_dict.get("protocol") or "").strip()
     if provider_id == ON_DEVICE_PROVIDER_ID or protocol == "onDevice":
         return False
 
-    if contains_disallowed_brand(provider_id):
+    if contains_disallowed_brand(provider_id, domestic_only=True):
         return True
-    if contains_disallowed_brand(str(provider_dict.get("name") or "")):
+    if contains_disallowed_brand(str(provider_dict.get("name") or ""), domestic_only=True):
         return True
-    if contains_disallowed_brand(str(provider_dict.get("templateId") or "")):
+    if contains_disallowed_brand(str(provider_dict.get("templateId") or ""), domestic_only=True):
         return True
-    if is_disallowed_endpoint(str(provider_dict.get("baseUrl") or "")):
+    if is_disallowed_endpoint(str(provider_dict.get("baseUrl") or ""), domestic_only=True):
         return True
 
     for key in ("textModel", "visionModel", "audioModel"):
         val = str(provider_dict.get(key) or "").strip()
-        if val and not is_model_allowed(val):
+        if val and not is_model_allowed(val, domestic_only=True):
             return True
 
     saved = provider_dict.get("savedModels")
@@ -277,16 +376,21 @@ def is_provider_unavailable(provider_dict: dict[str, Any] | None) -> bool:
                 continue
             mid = str(entry.get("id") or "").strip()
             dname = str(entry.get("displayName") or "").strip()
-            if (mid or dname) and not is_model_allowed(mid, dname):
+            if (mid or dname) and not is_model_allowed(mid, dname, domestic_only=True):
                 return True
 
     return False
 
 
-def sanitize_error_message(text: str | None) -> str:
-    """清洗上游返回或异常文案，避免把受限品牌词或域名原样回传给客户端。"""
+def sanitize_error_message(
+    text: str | None,
+    domestic_only: bool | None = None,
+) -> str:
+    """清洗上游返回或异常文案；国内合规模式下替换受限品牌词与域名。"""
     if not text:
         return ""
+    if not _effective_domestic_only(domestic_only):
+        return text
     cleaned = _EXCLUDED_HOSTS_RE.sub("[upstream]", text)
     cleaned = _EXCLUDED_BRAND_RE.sub("[upstream]", cleaned)
     return cleaned
@@ -613,6 +717,16 @@ _FIXED_ON_THINKING_KEYWORDS: tuple[str, ...] = (
     "-thinking",
 )
 
+_EFFORT_LEVELS_THINKING_RE = re.compile(
+    r"(?:^|[/:\-_])(o1|o3|o4-mini)(?:$|[/:\-_])",
+    re.IGNORECASE,
+)
+
+_EFFORT_LEVELS_THINKING_KEYWORDS: tuple[str, ...] = (
+    "gpt-5",
+    "grok-3-mini",
+)
+
 _TOGGLE_THINKING_KEYWORDS: tuple[str, ...] = (
     "qwen3",
     "qwen-plus",
@@ -629,6 +743,11 @@ _TOGGLE_THINKING_KEYWORDS: tuple[str, ...] = (
     "doubao-seed",
     "hunyuan-t1",
     "ernie-x1",
+    "gemini-2.5",
+    "claude-3-7",
+    "claude-3.7",
+    "claude-sonnet-4",
+    "claude-opus-4",
 )
 
 
@@ -654,6 +773,10 @@ def infer_thinking_control(
 
     if any(token in lower for token in _FIXED_ON_THINKING_KEYWORDS):
         return ("fixedOn", ())
+    if _EFFORT_LEVELS_THINKING_RE.search(lower) or any(
+        token in lower for token in _EFFORT_LEVELS_THINKING_KEYWORDS
+    ):
+        return ("effortLevels", ("low", "high"))
     if any(token in lower for token in _TOGGLE_THINKING_KEYWORDS):
         return ("toggle", ())
     return ("unsupported", ())
@@ -749,6 +872,11 @@ def build_thinking_params(
             params["reasoning_effort"] = effort_wire
         return params
 
+    if wire_style == "reasoningEffort":
+        if mode == "on":
+            return {"reasoning_effort": effort_wire}
+        return {"reasoning_effort": "none"}
+
     return {}
 
 
@@ -843,6 +971,7 @@ def normalize_discovered_model(
     raw_item: Any,
     template_id: str | None = None,
     base_url: str = "",
+    domestic_only: bool | None = None,
 ) -> dict[str, Any] | None:
     """将上游 `/models` 单条记录过滤并标准化为跨端 `savedModels` 条目。"""
     if isinstance(raw_item, str):
@@ -869,8 +998,8 @@ def normalize_discovered_model(
     else:
         return None
 
-    # 1. 合规过滤
-    if not is_model_allowed(model_id, display_name):
+    # 1. 合规过滤（受 AI_DOMESTIC_ONLY 控制）
+    if not is_model_allowed(model_id, display_name, domestic_only=domestic_only):
         return None
 
     # 2. 过滤非对话/记账类模型（embedding / rerank / moderation / 生图 / TTS）

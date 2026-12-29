@@ -1061,6 +1061,8 @@ const en = {
   'ai.editor.providers.template.searchPlaceholder': 'Search provider name, keyword, or host…',
   'ai.editor.providers.template.empty': 'No preset matches your search. You can use Custom provider below.',
   'ai.editor.providers.template.endpointHint': 'Endpoint ID',
+  'ai.editor.providers.template.group.domestic': 'China providers',
+  'ai.editor.providers.template.group.international': 'International providers',
   'ai.editor.providers.template.customTitle': 'Custom provider',
   'ai.editor.providers.template.customSubtitle': 'Standard chat API · Self-hosted',
   'ai.editor.providers.savedModels.title': 'Saved models',
