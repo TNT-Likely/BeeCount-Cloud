@@ -27,6 +27,8 @@ interface Props {
   onResult?: (capability: TestProviderCapability, result: TestProviderResult) => void
   /** 没配置对应 model 或服务商不可用 → 按钮变 disabled 加 dash 提示。 */
   disabled?: boolean
+  /** 批量测试进行中时锁定按钮交互但保留状态展示。 */
+  busy?: boolean
   /** 一键测试场景下父级控制 status,组件外部驱动。不传则自管。 */
   externalStatus?: Status
   externalResult?: TestProviderResult | null
@@ -60,6 +62,7 @@ export function ProviderTestButton({
   model,
   onResult,
   disabled = false,
+  busy = false,
   externalStatus,
   externalResult,
 }: Props) {
@@ -68,8 +71,14 @@ export function ProviderTestButton({
   const [internalStatus, setInternalStatus] = useState<Status>('idle')
   const [internalResult, setInternalResult] = useState<TestProviderResult | null>(null)
 
-  const status = externalStatus ?? internalStatus
-  const result = externalResult ?? internalResult
+  const status: Status =
+    internalStatus === 'running' ? 'running' : (externalStatus ?? internalStatus)
+  const result =
+    internalStatus === 'running'
+      ? null
+      : externalResult !== undefined
+        ? externalResult
+        : internalResult
 
   const run = async () => {
     setInternalStatus('running')
@@ -131,7 +140,7 @@ export function ProviderTestButton({
           : ''
       }`}
       onClick={() => void run()}
-      disabled={status === 'running'}
+      disabled={status === 'running' || busy}
       title={
         status === 'fail'
           ? errorMessage

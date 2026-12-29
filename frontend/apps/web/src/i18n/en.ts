@@ -288,7 +288,7 @@ const en = {
   'import.progress.skippedDedup': '{count} skipped (dedup)',
   'import.progress.cancel': 'Cancel (rollback)',
   'ledgers.action.import': 'Import data',
-  'ai.editor.test.runAllHint': 'Test all configured capabilities',
+  'ai.editor.test.runAllHint': 'Test all saved models',
   'cmdk.action.askAi': 'Ask AI: "{q}"',
 
   'cmdk.ai.thinking': 'AI thinking...',
@@ -1072,7 +1072,6 @@ const en = {
   'ai.editor.providers.savedModels.remove': 'Remove model',
   'ai.editor.providers.savedModels.disallowedError': 'This model ID is not allowed in the current regional catalog',
   'ai.editor.providers.savedModels.duplicateError': 'This model is already in the list',
-  'ai.editor.providers.legacySection.title': 'Legacy primary model fields (App fallback)',
   'ai.editor.providers.cap.text': 'Text',
   'ai.editor.providers.cap.vision': 'Vision',
   'ai.editor.providers.cap.speech': 'Speech',

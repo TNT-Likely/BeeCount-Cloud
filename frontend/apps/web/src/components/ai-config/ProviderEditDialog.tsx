@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
-  ChevronDown,
-  ChevronRight,
   Loader2,
+  Play,
   Plus,
   Search,
   Sparkles,
@@ -28,7 +27,6 @@ import {
   type AIProvider,
   type AIProviderProtocol,
   BUILTIN_PROVIDER_ID,
-  type TestProviderCapability,
   type TestProviderErrorCode,
   type TestProviderResult,
   testProvider,
@@ -62,8 +60,8 @@ interface Props {
 }
 
 /**
- * 添加 / 编辑服务商 dialog —— 支持模板预填、多模型保存、检索模型、单模型测试、
- * 兼容主模型字段折叠及国内合规拦截提示。
+ * 添加 / 编辑服务商 dialog —— 支持模板预填、多模型保存、检索模型、单模型/一键测试
+ * 及国内合规拦截提示；旧版 `textModel`/`visionModel`/`audioModel` 字段静默同步保持向后兼容。
  */
 export function ProviderEditDialog({
   open,
@@ -84,9 +82,6 @@ export function ProviderEditDialog({
   const [templateId, setTemplateId] = useState<string | null | undefined>(undefined)
   const [protocol, setProtocol] = useState<AIProviderProtocol>('standardChat')
   const [savedModels, setSavedModels] = useState<AIModelEntry[]>([])
-  const [textModel, setTextModel] = useState('')
-  const [visionModel, setVisionModel] = useState('')
-  const [audioModel, setAudioModel] = useState('')
 
   // 检索模型弹窗 & 快捷手动添加
   const [discoveryOpen, setDiscoveryOpen] = useState(false)
@@ -97,20 +92,21 @@ export function ProviderEditDialog({
   const [manualSpeech, setManualSpeech] = useState(false)
   const [manualThinking, setManualThinking] = useState(false)
   const [manualError, setManualError] = useState<string | null>(null)
-  const [legacyExpanded, setLegacyExpanded] = useState(false)
 
-  // 测试结果:按 legacy capability 与按 modelId 分别缓存
-  const [testResults, setTestResults] = useState<Record<'text' | 'vision' | 'speech', TestProviderResult | null>>({
-    text: null,
-    vision: null,
-    speech: null,
-  })
+  // 按 modelId 缓存测试结果 + 一键测试状态
   const [modelTestResults, setModelTestResults] = useState<Record<string, TestProviderResult>>({})
   const [runAllStatus, setRunAllStatus] = useState<'idle' | 'running'>('idle')
+  const [runAllRunningId, setRunAllRunningId] = useState<string | null>(null)
+  const runAllSeqRef = useRef(0)
 
   // open 切换时重新初始化 form
   useEffect(() => {
-    if (!open) return
+    runAllSeqRef.current += 1
+    if (!open) {
+      setRunAllStatus('idle')
+      setRunAllRunningId(null)
+      return
+    }
     if (initial) {
       setName(initial.name ?? '')
       setApiKey(initial.apiKey ?? '')
@@ -121,9 +117,6 @@ export function ProviderEditDialog({
           (initial.id === BUILTIN_PROVIDER_ID ? 'zhipu' : 'standardChat'),
       )
       setSavedModels(getEffectiveSavedModels(initial))
-      setTextModel(initial.textModel ?? '')
-      setVisionModel(initial.visionModel ?? '')
-      setAudioModel(initial.audioModel ?? '')
     } else if (template) {
       const clonedModels = template.suggestedModels.map((m) => ({
         ...m,
@@ -136,9 +129,6 @@ export function ProviderEditDialog({
       setTemplateId(template.id)
       setProtocol(template.protocol)
       setSavedModels(clonedModels)
-      setTextModel(template.defaultTextModel)
-      setVisionModel(template.defaultVisionModel)
-      setAudioModel(template.defaultAudioModel)
     } else {
       setName('')
       setApiKey('')
@@ -146,9 +136,6 @@ export function ProviderEditDialog({
       setTemplateId(undefined)
       setProtocol('standardChat')
       setSavedModels([])
-      setTextModel('')
-      setVisionModel('')
-      setAudioModel('')
     }
 
     setDiscoveryOpen(false)
@@ -159,11 +146,29 @@ export function ProviderEditDialog({
     setManualSpeech(false)
     setManualThinking(false)
     setManualError(null)
-    setLegacyExpanded(false)
-    setTestResults({ text: null, vision: null, speech: null })
     setModelTestResults({})
     setRunAllStatus('idle')
+    setRunAllRunningId(null)
   }, [open, initial, template])
+
+  // 静默维护旧版 textModel / visionModel / audioModel 兼容主模型字段
+  const legacySeed = useMemo(
+    () =>
+      initial ??
+      (template
+        ? {
+            textModel: template.defaultTextModel,
+            visionModel: template.defaultVisionModel,
+            audioModel: template.defaultAudioModel,
+          }
+        : {}),
+    [initial, template],
+  )
+
+  const legacyModels = useMemo(
+    () => syncLegacyModelsFromSaved(legacySeed, savedModels),
+    [legacySeed, savedModels],
+  )
 
   // 当前 form 拼出来的 provider snapshot —— 供检索模型 / 测试按钮使用
   const draftProvider = useMemo<AIProvider>(
@@ -174,50 +179,47 @@ export function ProviderEditDialog({
       isBuiltIn,
       apiKey: apiKey.trim(),
       baseUrl: baseUrl.trim(),
-      textModel: textModel.trim(),
-      visionModel: visionModel.trim(),
-      audioModel: audioModel.trim(),
+      textModel: legacyModels.textModel ?? '',
+      visionModel: legacyModels.visionModel ?? '',
+      audioModel: legacyModels.audioModel ?? '',
       ...(templateId ? { templateId } : {}),
       protocol,
       savedModels,
       createdAt: initial?.createdAt,
     }),
-    [initial, name, apiKey, baseUrl, textModel, visionModel, audioModel, isBuiltIn, templateId, protocol, savedModels],
+    [initial, name, apiKey, baseUrl, legacyModels, isBuiltIn, templateId, protocol, savedModels],
   )
 
   const unavailable = useMemo(() => isProviderUnavailable(draftProvider), [draftProvider])
 
-  // 凭证变化 → 清空所有测试结果
+  // 凭证变化 → 清空所有测试结果并中止进行中的批量测试
   useEffect(() => {
-    setTestResults({ text: null, vision: null, speech: null })
+    runAllSeqRef.current += 1
     setModelTestResults({})
+    setRunAllRunningId(null)
+    setRunAllStatus('idle')
   }, [apiKey, baseUrl])
-
-  // legacy 主模型文本变化 → 清空 legacy 测试结果
-  useEffect(() => {
-    setTestResults({ text: null, vision: null, speech: null })
-  }, [textModel, visionModel, audioModel])
 
   const applySavedModels = (nextModels: AIModelEntry[]) => {
     setSavedModels(nextModels)
-    const synced = syncLegacyModelsFromSaved(
-      { textModel, visionModel, audioModel },
-      nextModels,
-    )
-    setTextModel(synced.textModel ?? '')
-    setVisionModel(synced.visionModel ?? '')
-    setAudioModel(synced.audioModel ?? '')
+    const validIds = new Set(nextModels.map((m) => m.id))
+    setModelTestResults((prev) => {
+      const next: Record<string, TestProviderResult> = {}
+      let changed = false
+      for (const [id, res] of Object.entries(prev)) {
+        if (validIds.has(id)) {
+          next[id] = res
+        } else {
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
   }
 
   const handleRemoveSavedModel = (modelId: string) => {
     const nextModels = savedModels.filter((m) => m.id !== modelId)
     applySavedModels(nextModels)
-    setModelTestResults((prev) => {
-      if (!(modelId in prev)) return prev
-      const copy = { ...prev }
-      delete copy[modelId]
-      return copy
-    })
   }
 
   const handleAddManualModel = () => {
@@ -267,6 +269,7 @@ export function ProviderEditDialog({
         ? crypto.randomUUID()
         : `prov_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`)
 
+    const syncedLegacy = syncLegacyModelsFromSaved(legacySeed, savedModels)
     const next: AIProvider = {
       ...(initial ?? {}),
       id,
@@ -274,9 +277,9 @@ export function ProviderEditDialog({
       isBuiltIn,
       apiKey: apiKey.trim(),
       baseUrl: baseUrl.trim(),
-      textModel: textModel.trim(),
-      visionModel: visionModel.trim(),
-      audioModel: audioModel.trim(),
+      textModel: syncedLegacy.textModel ?? '',
+      visionModel: syncedLegacy.visionModel ?? '',
+      audioModel: syncedLegacy.audioModel ?? '',
       protocol,
       createdAt: initial?.createdAt || new Date().toISOString(),
     }
@@ -291,28 +294,38 @@ export function ProviderEditDialog({
     await onSave(next)
   }
 
+  const hasCredentials = apiKey.trim().length > 0 && baseUrl.trim().length > 0
+
   const runAll = async () => {
-    if (unavailable) return
-    setRunAllStatus('running')
-    setTestResults({ text: null, vision: null, speech: null })
-    const capabilities: Array<'text' | 'vision' | 'speech'> = []
-    if (textModel.trim()) capabilities.push('text')
-    if (visionModel.trim()) capabilities.push('vision')
-    if (audioModel.trim()) capabilities.push('speech')
-    if (capabilities.length === 0) {
-      setRunAllStatus('idle')
+    if (unavailable || !hasCredentials || savedModels.length === 0 || runAllStatus === 'running') {
       return
     }
-    for (const cap of capabilities) {
+    const runSeq = ++runAllSeqRef.current
+    setRunAllStatus('running')
+    setRunAllRunningId(null)
+    setModelTestResults({})
+
+    const modelsToTest = [...savedModels]
+    for (const model of modelsToTest) {
+      if (runAllSeqRef.current !== runSeq) return
+      setRunAllRunningId(model.id)
       try {
-        const raw = await testProvider(token, { provider: draftProvider, capability: cap })
+        const raw = await testProvider(token, {
+          provider: draftProvider,
+          capability: primaryCapabilityForModel(model),
+          model: model.id,
+        })
+        if (runAllSeqRef.current !== runSeq) return
         const r: TestProviderResult = {
           ...raw,
-          error_message: raw.error_message ? sanitizeDiagnosticError(raw.error_message) : raw.error_message,
+          error_message: raw.error_message
+            ? sanitizeDiagnosticError(raw.error_message)
+            : raw.error_message,
         }
-        setTestResults((prev) => ({ ...prev, [cap]: r }))
+        setModelTestResults((prev) => ({ ...prev, [model.id]: r }))
         if (r.success === false && r.error_code === 'AI_TEST_RATE_LIMITED') break
       } catch (err) {
+        if (runAllSeqRef.current !== runSeq) return
         const errorCode: TestProviderErrorCode =
           err instanceof ApiError && err.status === 429
             ? 'AI_TEST_RATE_LIMITED'
@@ -326,21 +339,23 @@ export function ProviderEditDialog({
           latency_ms: 0,
           preview: '',
         }
-        setTestResults((prev) => ({ ...prev, [cap]: errResult }))
+        setModelTestResults((prev) => ({ ...prev, [model.id]: errResult }))
         break
       }
     }
-    setRunAllStatus('idle')
+
+    if (runAllSeqRef.current === runSeq) {
+      setRunAllRunningId(null)
+      setRunAllStatus('idle')
+    }
   }
 
-  const runAllSummary = (() => {
-    const tested = (['text', 'vision', 'speech'] as const).filter((c) => testResults[c] !== null)
-    if (tested.length === 0) return null
-    const passed = tested.filter((c) => testResults[c]?.success).length
-    return { tested: tested.length, passed }
-  })()
-
-  const hasCredentials = apiKey.trim().length > 0 && baseUrl.trim().length > 0
+  const runAllSummary = useMemo(() => {
+    const testedModels = savedModels.filter((m) => Boolean(modelTestResults[m.id]))
+    if (testedModels.length === 0) return null
+    const passed = testedModels.filter((m) => modelTestResults[m.id]?.success).length
+    return { tested: testedModels.length, passed }
+  }, [savedModels, modelTestResults])
 
   return (
     <>
@@ -402,16 +417,34 @@ export function ProviderEditDialog({
             {/* 已保存模型列表 */}
             <div className="space-y-2 rounded-lg border border-border/60 bg-muted/10 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-foreground">
-                  {t('ai.editor.providers.savedModels.title')} ({savedModels.length})
-                </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-foreground">
+                    {t('ai.editor.providers.savedModels.title')} ({savedModels.length})
+                  </span>
+                  {runAllSummary ? (
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                        runAllSummary.passed === runAllSummary.tested
+                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                          : runAllSummary.passed === 0
+                            ? 'bg-destructive/15 text-destructive'
+                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {t('ai.editor.test.runAllSummary', {
+                        passed: runAllSummary.passed,
+                        total: runAllSummary.tested,
+                      })}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
                     className="h-7 px-2 text-[11px]"
-                    disabled={saving || unavailable || !hasCredentials}
+                    disabled={saving || unavailable || !hasCredentials || runAllStatus === 'running'}
                     onClick={() => setDiscoveryOpen(true)}
                   >
                     <Search className="mr-1 h-3 w-3" />
@@ -422,7 +455,7 @@ export function ProviderEditDialog({
                     size="sm"
                     variant="ghost"
                     className="h-7 px-2 text-[11px]"
-                    disabled={saving}
+                    disabled={saving || runAllStatus === 'running'}
                     onClick={() => {
                       setManualOpen((v) => !v)
                       setManualError(null)
@@ -430,6 +463,33 @@ export function ProviderEditDialog({
                   >
                     <Plus className="mr-1 h-3 w-3" />
                     {t('ai.editor.providers.savedModels.addManual')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2 text-[11px]"
+                    title={t('ai.editor.test.runAllHint') as string}
+                    disabled={
+                      saving ||
+                      unavailable ||
+                      !hasCredentials ||
+                      savedModels.length === 0 ||
+                      runAllStatus === 'running'
+                    }
+                    onClick={() => void runAll()}
+                  >
+                    {runAllStatus === 'running' ? (
+                      <>
+                        <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                        {t('ai.editor.test.running')}
+                      </>
+                    ) : (
+                      <>
+                        <Play className="mr-1 h-3 w-3" />
+                        {t('ai.editor.test.runAll')}
+                      </>
+                    )}
                   </Button>
                 </div>
               </div>
@@ -512,7 +572,7 @@ export function ProviderEditDialog({
                   {t('ai.editor.providers.savedModels.empty')}
                 </p>
               ) : (
-                <div className="max-h-[200px] space-y-1.5 overflow-y-auto pr-0.5">
+                <div className="max-h-[280px] space-y-1.5 overflow-y-auto pr-0.5">
                   {savedModels.map((model) => {
                     const thinkingInfo = inferThinkingControl(draftProvider, model.id)
                     const hasThinking =
@@ -571,7 +631,12 @@ export function ProviderEditDialog({
                               capability={primaryCapabilityForModel(model)}
                               model={model.id}
                               disabled={saving || unavailable || !hasCredentials}
-                              externalResult={testRes ?? undefined}
+                              busy={runAllStatus === 'running'}
+                              externalStatus={resolveModelTestStatus(
+                                testRes,
+                                runAllRunningId === model.id,
+                              )}
+                              externalResult={testRes ?? null}
                               onResult={(_cap, res) =>
                                 setModelTestResults((prev) => ({ ...prev, [model.id]: res }))
                               }
@@ -581,7 +646,7 @@ export function ProviderEditDialog({
                               size="icon"
                               variant="ghost"
                               className="h-7 w-7 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                              disabled={saving}
+                              disabled={saving || runAllStatus === 'running'}
                               onClick={() => handleRemoveSavedModel(model.id)}
                               aria-label={t('ai.editor.providers.savedModels.remove') as string}
                               title={t('ai.editor.providers.savedModels.remove') as string}
@@ -601,117 +666,6 @@ export function ProviderEditDialog({
                   })}
                 </div>
               )}
-            </div>
-
-            {/* 可折叠:兼容主模型字段(旧版 App 回退) + 一键测试 */}
-            <div className="rounded-lg border border-border/60 bg-muted/10">
-              <button
-                type="button"
-                onClick={() => setLegacyExpanded((v) => !v)}
-                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-muted-foreground hover:text-foreground"
-              >
-                <span className="flex items-center gap-1.5">
-                  {legacyExpanded ? (
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  )}
-                  {t('ai.editor.providers.legacySection.title')}
-                </span>
-                <span className="max-w-[180px] truncate font-mono text-[10px] opacity-80">
-                  {[textModel, visionModel, audioModel].filter(Boolean).join(' · ') || '—'}
-                </span>
-              </button>
-
-              {legacyExpanded ? (
-                <div className="space-y-3 border-t border-border/50 px-3 py-3">
-                  <ModelFieldWithTest
-                    label={t('ai.providers.field.textModel')}
-                    value={textModel}
-                    onChange={setTextModel}
-                    disabled={saving}
-                    testDisabled={unavailable || !hasCredentials}
-                    provider={draftProvider}
-                    capability="text"
-                    externalResult={testResults.text}
-                    externalStatus={resolveStatus(
-                      testResults.text,
-                      runAllStatus === 'running' && !!textModel.trim() && testResults.text === null,
-                    )}
-                    onResult={(cap, r) =>
-                      setTestResults((prev) => ({ ...prev, [cap as 'text' | 'vision' | 'speech']: r }))
-                    }
-                  />
-                  <ModelFieldWithTest
-                    label={t('ai.providers.field.visionModel')}
-                    value={visionModel}
-                    onChange={setVisionModel}
-                    disabled={saving}
-                    testDisabled={unavailable || !hasCredentials}
-                    provider={draftProvider}
-                    capability="vision"
-                    externalResult={testResults.vision}
-                    externalStatus={resolveStatus(
-                      testResults.vision,
-                      runAllStatus === 'running' && !!visionModel.trim() && testResults.vision === null,
-                    )}
-                    onResult={(cap, r) =>
-                      setTestResults((prev) => ({ ...prev, [cap as 'text' | 'vision' | 'speech']: r }))
-                    }
-                  />
-                  <ModelFieldWithTest
-                    label={t('ai.providers.field.audioModel')}
-                    value={audioModel}
-                    onChange={setAudioModel}
-                    disabled={saving}
-                    testDisabled={unavailable || !hasCredentials}
-                    provider={draftProvider}
-                    capability="speech"
-                    externalResult={testResults.speech}
-                    externalStatus={resolveStatus(
-                      testResults.speech,
-                      runAllStatus === 'running' && !!audioModel.trim() && testResults.speech === null,
-                    )}
-                    onResult={(cap, r) =>
-                      setTestResults((prev) => ({ ...prev, [cap as 'text' | 'vision' | 'speech']: r }))
-                    }
-                  />
-
-                  <div className="flex items-center justify-between rounded-md border border-border/60 bg-muted/20 px-3 py-2">
-                    <span className="text-[11px] text-muted-foreground">
-                      {runAllSummary
-                        ? t('ai.editor.test.runAllSummary', {
-                            passed: runAllSummary.passed,
-                            total: runAllSummary.tested,
-                          })
-                        : t('ai.editor.test.runAllHint')}
-                    </span>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-7 text-[11px]"
-                      onClick={() => void runAll()}
-                      disabled={
-                        saving ||
-                        unavailable ||
-                        !hasCredentials ||
-                        runAllStatus === 'running' ||
-                        (!textModel.trim() && !visionModel.trim() && !audioModel.trim())
-                      }
-                    >
-                      {runAllStatus === 'running' ? (
-                        <>
-                          <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-                          {t('ai.editor.test.running')}
-                        </>
-                      ) : (
-                        t('ai.editor.test.runAll')
-                      )}
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
             </div>
           </div>
 
@@ -758,62 +712,11 @@ function Field({
   )
 }
 
-function ModelFieldWithTest({
-  label,
-  value,
-  onChange,
-  disabled,
-  testDisabled,
-  provider,
-  capability,
-  externalStatus,
-  externalResult,
-  onResult,
-}: {
-  label: string
-  value: string
-  onChange: (next: string) => void
-  disabled?: boolean
-  testDisabled?: boolean
-  provider: AIProvider
-  capability: TestProviderCapability
-  externalStatus?: 'idle' | 'running' | 'success' | 'fail'
-  externalResult?: TestProviderResult | null
-  onResult: (cap: TestProviderCapability, result: TestProviderResult) => void
-}) {
-  const t = useT()
-  const failed = externalResult !== null && externalResult !== undefined && !externalResult.success
-  const errorLine = failed ? formatTestErrorMessage(t, externalResult) : ''
-  return (
-    <div className="space-y-1">
-      <Label className="text-[11px]">{label}</Label>
-      <div className="flex items-center gap-2">
-        <Input
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          disabled={disabled}
-          className="flex-1 font-mono text-xs"
-          placeholder="(optional)"
-        />
-        <ProviderTestButton
-          provider={provider}
-          capability={capability}
-          disabled={testDisabled || !value.trim()}
-          externalStatus={externalStatus}
-          externalResult={externalResult}
-          onResult={onResult}
-        />
-      </div>
-      {failed ? <p className="break-words text-[11px] text-destructive">{errorLine}</p> : null}
-    </div>
-  )
-}
-
-function resolveStatus(
-  result: TestProviderResult | null,
+function resolveModelTestStatus(
+  result: TestProviderResult | undefined,
   isRunningExternal: boolean,
-): 'idle' | 'running' | 'success' | 'fail' | undefined {
+): 'idle' | 'running' | 'success' | 'fail' {
   if (isRunningExternal) return 'running'
-  if (result === null) return undefined
+  if (!result) return 'idle'
   return result.success ? 'success' : 'fail'
 }

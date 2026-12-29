@@ -460,37 +460,44 @@ function normalizeCapabilities(caps?: AIModelCapability[]): AIModelCapability[] 
 }
 
 /**
- * Returns explicit `savedModels` when non-empty; otherwise synthesizes
- * `AIModelEntry[]` from legacy `textModel` / `visionModel` / `audioModel`.
+ * Returns effective saved models by always merging explicit `savedModels` with
+ * legacy `textModel` / `visionModel` / `audioModel` fields (matching App's
+ * `AIServiceProviderConfig.effectiveModels`), deduplicating by ID and unioning
+ * capabilities without clobbering existing model metadata.
  */
 export function getEffectiveSavedModels(provider: AIProvider | null | undefined): AIModelEntry[] {
   if (!provider) return []
+  const byId = new Map<string, AIModelEntry>()
   const explicit = Array.isArray(provider.savedModels)
     ? provider.savedModels.filter((m) => m && typeof m.id === 'string' && m.id.trim().length > 0)
     : []
 
-  if (explicit.length > 0) {
-    const byId = new Map<string, AIModelEntry>()
-    for (const entry of explicit) {
-      const id = entry.id.trim()
-      if (byId.has(id)) continue
+  for (const entry of explicit) {
+    const id = entry.id.trim()
+    const normalizedCaps = normalizeCapabilities(entry.capabilities)
+    const existing = byId.get(id)
+    if (!existing) {
       byId.set(id, {
         ...entry,
         id,
         displayName: entry.displayName?.trim() || id,
-        capabilities: normalizeCapabilities(entry.capabilities),
+        capabilities: normalizedCaps,
       })
+    } else {
+      const merged = new Set<AIModelCapability>([
+        ...(existing.capabilities ?? []),
+        ...normalizedCaps,
+      ])
+      byId.set(id, { ...existing, capabilities: Array.from(merged) })
     }
-    return Array.from(byId.values())
   }
 
-  const synthesized = new Map<string, AIModelEntry>()
-  const addLegacy = (rawId: string | undefined, caps: AIModelCapability[]) => {
+  const mergeLegacy = (rawId: string | undefined, caps: AIModelCapability[]) => {
     const id = (rawId ?? '').trim()
     if (!id) return
-    const existing = synthesized.get(id)
+    const existing = byId.get(id)
     if (!existing) {
-      synthesized.set(id, {
+      byId.set(id, {
         id,
         displayName: id,
         capabilities: [...caps],
@@ -498,15 +505,15 @@ export function getEffectiveSavedModels(provider: AIProvider | null | undefined)
       })
     } else {
       const merged = new Set<AIModelCapability>([...(existing.capabilities ?? []), ...caps])
-      synthesized.set(id, { ...existing, capabilities: Array.from(merged) })
+      byId.set(id, { ...existing, capabilities: Array.from(merged) })
     }
   }
 
-  addLegacy(provider.textModel, ['text', 'chatTools'])
-  addLegacy(provider.visionModel, ['vision'])
-  addLegacy(provider.audioModel, ['speech'])
+  mergeLegacy(provider.textModel, ['text', 'chatTools'])
+  mergeLegacy(provider.visionModel, ['vision'])
+  mergeLegacy(provider.audioModel, ['speech'])
 
-  return Array.from(synthesized.values())
+  return Array.from(byId.values())
 }
 
 export function modelSupportsScene(model: AIModelEntry, scene: AIScene): boolean {

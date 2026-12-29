@@ -156,19 +156,67 @@ describe('domestic compliance helpers', () => {
 })
 
 describe('getEffectiveSavedModels & syncLegacyModelsFromSaved', () => {
-  it('returns savedModels directly when non-empty', () => {
+  it('merges legacy text/vision/audio fields with non-empty savedModels and deduplicates without clobbering metadata', () => {
     const provider: AIProvider = {
       id: 'ds',
       name: 'DeepSeek',
-      textModel: 'legacy-ignored',
+      textModel: 'deepseek-chat',
+      visionModel: 'deepseek-chat',
+      audioModel: 'legacy-asr',
       savedModels: [
-        { id: 'deepseek-chat', displayName: 'DeepSeek Chat', capabilities: ['text', 'chatTools', 'thinking'], thinkingControl: 'toggle' },
+        {
+          id: 'deepseek-chat',
+          displayName: 'DeepSeek Chat',
+          capabilities: ['text', 'thinking'],
+          thinkingControl: 'effortLevels',
+          supportedEfforts: ['low', 'high'],
+        },
         { id: 'deepseek-reasoner', capabilities: ['text', 'thinking'], thinkingControl: 'fixedOn' },
       ],
     }
     const models = getEffectiveSavedModels(provider)
-    expect(models.map((m) => m.id)).toEqual(['deepseek-chat', 'deepseek-reasoner'])
+    expect(models.map((m) => m.id)).toEqual(['deepseek-chat', 'deepseek-reasoner', 'legacy-asr'])
+    expect(models[0].displayName).toBe('DeepSeek Chat')
+    expect(models[0].thinkingControl).toBe('effortLevels')
+    expect(models[0].supportedEfforts).toEqual(['low', 'high'])
+    expect(new Set(models[0].capabilities)).toEqual(
+      new Set(['text', 'thinking', 'chatTools', 'vision']),
+    )
     expect(models[1].displayName).toBe('deepseek-reasoner')
+    expect(models[2]).toEqual({
+      id: 'legacy-asr',
+      displayName: 'legacy-asr',
+      capabilities: ['speech'],
+      thinkingControl: 'unknown',
+    })
+  })
+
+  it('appends distinct legacy text/vision/audio models even when savedModels is non-empty', () => {
+    const provider: AIProvider = {
+      id: 'bailian',
+      name: '阿里云百炼',
+      textModel: 'qwen-legacy-text',
+      visionModel: 'qwen-vl-plus',
+      audioModel: 'paraformer-v2',
+      savedModels: [
+        { id: 'qwen-plus', displayName: 'Qwen Plus', capabilities: ['text', 'chatTools', 'thinking'], thinkingControl: 'toggle' },
+        { id: 'qwen-plus', displayName: 'Duplicate Ignored', capabilities: ['vision'] },
+      ],
+    }
+    const models = getEffectiveSavedModels(provider)
+    expect(models.map((m) => m.id)).toEqual([
+      'qwen-plus',
+      'qwen-legacy-text',
+      'qwen-vl-plus',
+      'paraformer-v2',
+    ])
+    expect(models[0].displayName).toBe('Qwen Plus')
+    expect(models[0].thinkingControl).toBe('toggle')
+    expect(modelSupportsScene(models[0], 'vision')).toBe(true)
+    expect(modelSupportsScene(models[1], 'chat')).toBe(true)
+    expect(modelSupportsScene(models[1], 'text')).toBe(true)
+    expect(modelSupportsScene(models[2], 'vision')).toBe(true)
+    expect(modelSupportsScene(models[3], 'speech')).toBe(true)
   })
 
   it('synthesizes models from legacy text/vision/audio fields and merges shared IDs', () => {
