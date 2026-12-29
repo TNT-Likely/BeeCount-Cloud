@@ -29,9 +29,7 @@ import {
   PrimaryColorPicker,
   Select,
   SelectContent,
-  SelectGroup,
   SelectItem,
-  SelectLabel,
   SelectTrigger,
   SelectValue,
   useT,
@@ -39,19 +37,28 @@ import {
   usePrimaryColor,
 } from '@beecount/ui'
 
-import { patchProfileMe, uploadProfileAvatar } from '@beecount/api-client'
+import {
+  patchProfileMe,
+  uploadProfileAvatar,
+  type ProfileAppearance,
+} from '@beecount/api-client'
 import { CurrencySelectorTrigger } from '@beecount/web-features'
 
 import { useAuth } from '../../context/AuthContext'
 import {
-  HEADER_SKINS,
-  HEADER_SKIN_GROUP_ORDER,
-  boundPrimaryOf,
-  headerSkinGroupLabelKey,
-  headerSkinLabelKey,
-} from '../../lib/header-skins'
+  getActiveGitHubHonorTier,
+  isGitHubCommunityBound,
+} from '../../lib/githubCommunity'
+import { mergeProfileAppearance } from '../../lib/profileAppearance'
 import { localizeError } from '../../i18n/errors'
+import {
+  CommunityAvatarHalo,
+  CommunityHonorBadge,
+  CommunityHonorTiersDialog,
+  GitHubMarkIcon,
+} from '../community/GitHubHonorBadge'
 import { TwoFactorAuthInline } from './TwoFactorAuthSection'
+import { SettingsGitHubCommunitySection } from './SettingsGitHubCommunitySection'
 import { SettingsExchangeRatesSection } from './SettingsExchangeRatesSection'
 
 const AVATAR_MAX_BYTES = 4 * 1024 * 1024 // 4 MB,跟 server 限制一致
@@ -86,6 +93,7 @@ export function SettingsProfileAppearanceSection() {
   const { token, profileMe, sessionUserId, refreshProfile } = useAuth()
   const { color: primaryColor } = usePrimaryColor()
   const [themeOpen, setThemeOpen] = useState(false)
+  const [tiersOpen, setTiersOpen] = useState(false)
   const [avatarUploading, setAvatarUploading] = useState(false)
   const [incomeColorSaving, setIncomeColorSaving] = useState(false)
   const [nameEditing, setNameEditing] = useState(false)
@@ -193,56 +201,34 @@ export function SettingsProfileAppearanceSection() {
     }
   }
 
-  // 三个外观偏好(月装饰 / 紧凑金额 / 显示交易时间)—— 现在 web 也可写。
-  // 改任一项时,把整个 appearance dict 一起 PATCH(server 是整体替换语义,
-  // 单字段传过去会丢掉其它字段)。 :这里需要先合并出"完整的下一个 appearance"
-  // 再发 patch,而不是只发改动的那个 key。
+  // 跨端同步的 GitHub 社区荣誉（Web 端仅应用头像光环与等级徽章，主题色自由选择不锁定）
+  const githubCommunity = profileMe?.github_community ?? null
+  const isGitHubBound = isGitHubCommunityBound(githubCommunity)
+  const activeHonorTier = getActiveGitHubHonorTier(githubCommunity)
+  const githubProfile = isGitHubBound ? (githubCommunity?.profile ?? null) : null
+  const githubTokenInvalid = Boolean(githubCommunity?.tokenInvalid)
+
+  const scrollToGitHubCommunity = () => {
+    document
+      .getElementById('github-community-section')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  // 双端共用外观偏好（余额显示格式 / 备注显示方式 / 显示交易时间）。
+  // Web 端不渲染也不提供移动端专属的 header_skin / skin_animation，
+  // 但 PATCH 时通过 mergeProfileAppearance 整体合并写回，原样保留服务端已存的皮肤字段。
   const appearance = profileMe?.appearance ?? {}
-  const headerSkin = appearance.header_skin ?? 'none'
   const compactAmount = appearance.compact_amount ?? false
   const showTransactionTime = appearance.show_transaction_time ?? false
-  // 动态皮肤默认播放动效;关掉后 mobile 那边皮肤停在静态帧(省电)
-  const skinAnimation = appearance.skin_animation ?? true
   const noteDisplayMode = appearance.note_display_mode ?? 'category'
   const [appearanceSaving, setAppearanceSaving] = useState(false)
 
-  const saveAppearance = async (
-    patch: Partial<NonNullable<typeof profileMe>['appearance']>,
-  ) => {
+  const saveAppearance = async (patch: Partial<ProfileAppearance>) => {
     if (appearanceSaving) return
     setAppearanceSaving(true)
     try {
       await patchProfileMe(token, {
-        // 整体替换语义:把 server 现有 appearance 全量带上再 patch,否则会清掉
-        // mobile 设的 header_skin 等本页未直接管理的字段。
-        appearance: { ...appearance, ...patch },
-      })
-      await refreshProfile()
-      toast.success(t('profile.sync.appearanceSaved'))
-    } catch (err) {
-      toast.error(localizeError(err, t))
-    } finally {
-      setAppearanceSaving(false)
-    }
-  }
-
-  // 切换皮肤。自带配色的皮肤(如周年蛋糕)在 mobile 上会把主题色
-  // 锁成皮肤色,web 这边必须把同一个颜色也写回 server —— 否则 server 的
-  // theme_primary_color 停在旧值,app 收到 appearance 广播时会先应用旧色再被本地
-  // 绑定逻辑改回皮肤色,主题色在两个颜色之间闪。
-  //
-  // 顺序固定为「先颜色、后 appearance」:两者是 server 上两个字段、两次广播,
-  // 先把颜色落地,对端收到 header_skin 变更时读到的颜色才是对的。
-  const handleHeaderSkinChange = async (skinId: string) => {
-    if (appearanceSaving || skinId === headerSkin) return
-    const bound = boundPrimaryOf(skinId)
-    setAppearanceSaving(true)
-    try {
-      if (bound) {
-        await patchProfileMe(token, { theme_primary_color: bound })
-      }
-      await patchProfileMe(token, {
-        appearance: { ...appearance, header_skin: skinId },
+        appearance: mergeProfileAppearance(profileMe?.appearance, patch),
       })
       await refreshProfile()
       toast.success(t('profile.sync.appearanceSaved'))
@@ -279,35 +265,40 @@ export function SettingsProfileAppearanceSection() {
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-primary/20 via-primary/5 to-transparent" />
           <CardContent className="relative space-y-5 p-6">
             <div className="flex flex-wrap items-center gap-4">
-              {/* 头像 — hover 出 Camera + 暗罩,点击触发文件选择器。常驻角标
-                  视觉太重,改回 hover-reveal。 */}
-              <button
-                type="button"
-                onClick={handleAvatarPick}
-                disabled={avatarUploading}
-                className="group relative h-16 w-16 shrink-0 overflow-hidden rounded-full border-2 border-primary/30 shadow-sm transition hover:border-primary/60 disabled:cursor-not-allowed disabled:opacity-60"
-                aria-label={t('profile.avatar.upload.button') as string}
-                title={t('profile.avatar.upload.button') as string}
-              >
-                {profileMe?.avatar_url ? (
-                  <img
-                    alt={profileDisplayLabel}
-                    className="h-full w-full object-cover"
-                    src={profileMe.avatar_url}
-                  />
-                ) : (
-                  <div className="flex h-full w-full items-center justify-center bg-muted text-base font-semibold text-muted-foreground">
-                    {profileInitial}
-                  </div>
-                )}
-                <div className="absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 transition group-hover:opacity-100">
-                  {avatarUploading ? (
-                    <Loader2 className="h-4 w-4 animate-spin text-white" />
+              {/* 头像 — 套用 GitHub 社区荣誉光环 + 右下角等级图标；hover 出 Camera + 暗罩，点击上传 */}
+              <CommunityAvatarHalo tier={activeHonorTier} size={64}>
+                <button
+                  type="button"
+                  onClick={handleAvatarPick}
+                  disabled={avatarUploading}
+                  className={`group relative h-16 w-16 shrink-0 overflow-hidden rounded-full shadow-sm transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                    activeHonorTier === 'none'
+                      ? 'border-2 border-primary/30 hover:border-primary/60'
+                      : 'border-0'
+                  }`}
+                  aria-label={t('profile.avatar.upload.button') as string}
+                  title={t('profile.avatar.upload.button') as string}
+                >
+                  {profileMe?.avatar_url ? (
+                    <img
+                      alt={profileDisplayLabel}
+                      className="h-full w-full object-cover"
+                      src={profileMe.avatar_url}
+                    />
                   ) : (
-                    <Camera className="h-4 w-4 text-white" />
+                    <div className="flex h-full w-full items-center justify-center bg-muted text-base font-semibold text-muted-foreground">
+                      {profileInitial}
+                    </div>
                   )}
-                </div>
-              </button>
+                  <div className="absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 transition group-hover:opacity-100">
+                    {avatarUploading ? (
+                      <Loader2 className="h-4 w-4 animate-spin text-white" />
+                    ) : (
+                      <Camera className="h-4 w-4 text-white" />
+                    )}
+                  </div>
+                </button>
+              </CommunityAvatarHalo>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -375,30 +366,36 @@ export function SettingsProfileAppearanceSection() {
                     </Button>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={startNameEdit}
-                    className="group/name -ml-1 flex max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-left transition hover:bg-muted/40"
-                    aria-label={t('profile.displayName.edit') as string}
-                  >
-                    <GreetingIcon
-                      className={`h-4 w-4 shrink-0 ${greeting.tone}`}
-                      aria-hidden
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={startNameEdit}
+                      className="group/name -ml-1 flex max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-left transition hover:bg-muted/40"
+                      aria-label={t('profile.displayName.edit') as string}
+                    >
+                      <GreetingIcon
+                        className={`h-4 w-4 shrink-0 ${greeting.tone}`}
+                        aria-hidden
+                      />
+                      <span className="shrink-0 text-sm text-muted-foreground">
+                        {t(greeting.key)},
+                      </span>
+                      <span className="truncate text-lg font-semibold">
+                        {profileDisplayLabel}
+                      </span>
+                      <Pencil className="h-3 w-3 shrink-0 text-muted-foreground opacity-0 transition group-hover/name:opacity-100" />
+                    </button>
+                    <CommunityHonorBadge
+                      tier={activeHonorTier}
+                      onClick={() => setTiersOpen(true)}
                     />
-                    <span className="shrink-0 text-sm text-muted-foreground">
-                      {t(greeting.key)},
-                    </span>
-                    <span className="truncate text-lg font-semibold">
-                      {profileDisplayLabel}
-                    </span>
-                    <Pencil className="h-3 w-3 shrink-0 text-muted-foreground opacity-0 transition group-hover/name:opacity-100" />
-                  </button>
+                  </div>
                 )}
                 <p className="truncate text-xs text-muted-foreground">{profileMe?.email || '-'}</p>
               </div>
             </div>
 
-            {/* Inline pills:主题色 + 二次验证 各自打开 popup */}
+            {/* Inline pills: 主题色 + 二次验证 + GitHub 社区快捷入口 */}
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -416,6 +413,21 @@ export function SettingsProfileAppearanceSection() {
                 <ChevronDown className="h-3 w-3 text-muted-foreground transition group-hover:translate-y-0.5" />
               </button>
               <TwoFactorAuthInline />
+              <button
+                type="button"
+                onClick={scrollToGitHubCommunity}
+                className="group inline-flex items-center gap-2 rounded-full border border-border/60 bg-muted/40 px-3 py-1.5 text-xs font-medium transition hover:bg-muted"
+              >
+                <GitHubMarkIcon className="text-muted-foreground" />
+                <span>
+                  {githubProfile
+                    ? t('github.pill.bound', { login: githubProfile.login })
+                    : githubTokenInvalid
+                      ? t('github.pill.expired')
+                      : t('github.pill.unbound')}
+                </span>
+                <ChevronDown className="h-3 w-3 text-muted-foreground transition group-hover:translate-y-0.5" />
+              </button>
             </div>
           </CardContent>
         </div>
@@ -431,9 +443,18 @@ export function SettingsProfileAppearanceSection() {
         </DialogContent>
       </Dialog>
 
+      <CommunityHonorTiersDialog
+        open={tiersOpen}
+        onOpenChange={setTiersOpen}
+        profile={githubProfile}
+      />
+
       <Card className="bc-panel">
-        <CardHeader>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
           <CardTitle>{t('profile.sync.title')}</CardTitle>
+          <span className="text-[11px] text-muted-foreground">
+            {t('profile.sync.sharedOnlyNote')}
+          </span>
         </CardHeader>
         <CardContent className="space-y-4">
           {/* 收支配色:可点 toggle —— web 改后 server 广播 profile_change,
@@ -473,52 +494,8 @@ export function SettingsProfileAppearanceSection() {
             </Button>
           </div>
 
+          {/* 3 列跨端共享偏好：余额显示格式 | 备注显示方式 | 显示交易时间 */}
           <div className="grid gap-2 sm:grid-cols-3">
-            {/* 皮肤 —— 选项来自 lib/header-skins.ts，与 mobile 的 kHeaderSkins
-                一一对齐（周年 / 秋日 / 经典三组）。自带配色的皮肤会连同主题色
-                一起写回 server，见 handleHeaderSkinChange。 */}
-            <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
-              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                {t('profile.sync.headerSkin')}
-              </p>
-              <Select
-                value={headerSkin}
-                onValueChange={(value) => void handleHeaderSkinChange(value)}
-                disabled={appearanceSaving}
-              >
-                <SelectTrigger className="mt-1 h-8 border-0 bg-transparent px-0 text-sm font-medium shadow-none focus:ring-0">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">{t('profile.sync.headerSkin.none')}</SelectItem>
-                  {HEADER_SKIN_GROUP_ORDER.map((group) => (
-                    <SelectGroup key={group}>
-                      <SelectLabel>{t(headerSkinGroupLabelKey(group))}</SelectLabel>
-                      {HEADER_SKINS.filter((s) => s.group === group).map((skin) => (
-                        <SelectItem key={skin.id} value={skin.id}>
-                          <span className="flex items-center gap-1.5">
-                            {t(headerSkinLabelKey(skin.id))}
-                            {skin.animated ? (
-                              <span className="rounded-sm bg-primary/12 px-1 text-[9px] font-medium leading-4 text-primary">
-                                {t('profile.sync.headerSkin.animated')}
-                              </span>
-                            ) : null}
-                            {skin.boundPrimary ? (
-                              <span
-                                aria-label={t('profile.sync.headerSkin.boundPalette')}
-                                title={t('profile.sync.headerSkin.boundPalette')}
-                                className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-border"
-                                style={{ backgroundColor: skin.boundPrimary }}
-                              />
-                            ) : null}
-                          </span>
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
             {/* 余额显示格式:跟 mobile 一样下拉选择 — full(完整金额) / compact(简洁,如 12.3万) */}
             <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
               <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
@@ -562,54 +539,36 @@ export function SettingsProfileAppearanceSection() {
               </Select>
             </div>
             {/* 显示交易时间:Switch 风格(iOS pill) */}
-            <div className="flex items-center justify-between rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+            <div className="flex flex-col justify-between rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
               <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
                 {t('profile.sync.showTime')}
               </p>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={showTransactionTime}
-                aria-label={t('profile.sync.showTime') as string}
-                disabled={appearanceSaving}
-                onClick={() =>
-                  void saveAppearance({ show_transaction_time: !showTransactionTime })
-                }
-                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-                  showTransactionTime ? 'bg-primary' : 'bg-muted-foreground/30'
-                }`}
-              >
-                <span
-                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
-                    showTransactionTime ? 'translate-x-[18px]' : 'translate-x-0.5'
+              <div className="mt-1 flex h-8 items-center justify-between gap-2">
+                <span className="text-sm font-medium">
+                  {showTransactionTime
+                    ? t('profile.sync.showTime.on')
+                    : t('profile.sync.showTime.off')}
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={showTransactionTime}
+                  aria-label={t('profile.sync.showTime') as string}
+                  disabled={appearanceSaving}
+                  onClick={() =>
+                    void saveAppearance({ show_transaction_time: !showTransactionTime })
+                  }
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                    showTransactionTime ? 'bg-primary' : 'bg-muted-foreground/30'
                   }`}
-                />
-              </button>
-            </div>
-            {/* 皮肤动效:关掉后 mobile 的动态皮肤停在静态帧 —— 那些皮肤是持续
-                重绘的,长时间用会发烫,这是给用户的省电出口。web 不渲染皮肤,
-                这里只负责把开关写回 server。 */}
-            <div className="flex items-center justify-between rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
-              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                {t('profile.sync.skinAnimation')}
-              </p>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={skinAnimation}
-                aria-label={t('profile.sync.skinAnimation') as string}
-                disabled={appearanceSaving}
-                onClick={() => void saveAppearance({ skin_animation: !skinAnimation })}
-                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-                  skinAnimation ? 'bg-primary' : 'bg-muted-foreground/30'
-                }`}
-              >
-                <span
-                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
-                    skinAnimation ? 'translate-x-[18px]' : 'translate-x-0.5'
-                  }`}
-                />
-              </button>
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                      showTransactionTime ? 'translate-x-[18px]' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+              </div>
             </div>
           </div>
 
@@ -639,6 +598,9 @@ export function SettingsProfileAppearanceSection() {
           </div>
         </CardContent>
       </Card>
+
+      {/* GitHub 社区荣誉（Token + 荣誉档案双向同步，Web 仅应用头像光环与徽章） */}
+      <SettingsGitHubCommunitySection onOpenTiers={() => setTiersOpen(true)} />
 
       {/* 汇率管理小节 —— 主币种未设置时内部渲染空态、不发请求 */}
       <SettingsExchangeRatesSection />

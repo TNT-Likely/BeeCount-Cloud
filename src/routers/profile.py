@@ -111,9 +111,14 @@ def _resolve_avatar_extension(file: UploadFile) -> str:
     )
 
 
-def _parse_appearance_json(raw: str | None) -> dict | None:
-    """把 DB 里的 appearance_json TEXT 解析成 dict。无值 / 非法 JSON 都返 None,
-    让客户端按"未设置"处理,不至于请求失败。"""
+def _parse_appearance_json(
+    raw: str | None,
+    *,
+    field_name: str = "appearance_json",
+    redact_on_error: bool = False,
+) -> dict | None:
+    """把 DB 里的 JSON TEXT 解析成 dict。无值 / 非法 JSON 都返 None,
+    让客户端按"未设置"处理,不至于请求失败。敏感字段解析失败时只记录长度,不打印内容。"""
     if raw is None:
         return None
     stripped = raw.strip()
@@ -122,7 +127,10 @@ def _parse_appearance_json(raw: str | None) -> dict | None:
     try:
         parsed = json.loads(stripped)
     except (ValueError, TypeError):
-        logger.warning("profile appearance_json parse failed: %s", stripped[:80])
+        if redact_on_error:
+            logger.warning("profile %s parse failed: len=%d", field_name, len(stripped))
+        else:
+            logger.warning("profile %s parse failed: %s", field_name, stripped[:80])
         return None
     return parsed if isinstance(parsed, dict) else None
 
@@ -163,8 +171,25 @@ def get_my_profile(
     income_is_red = profile.income_is_red if profile is not None else None
     theme_primary_color = profile.theme_primary_color if profile is not None else None
     appearance = _parse_appearance_json(profile.appearance_json) if profile is not None else None
-    ai_config = _parse_appearance_json(profile.ai_config_json) if profile is not None else None
+    ai_config = (
+        _parse_appearance_json(
+            profile.ai_config_json,
+            field_name="ai_config_json",
+            redact_on_error=True,
+        )
+        if profile is not None
+        else None
+    )
     primary_currency = profile.primary_currency if profile is not None else None
+    github_community = (
+        _parse_appearance_json(
+            profile.github_community_json,
+            field_name="github_community_json",
+            redact_on_error=True,
+        )
+        if profile is not None
+        else None
+    )
     return UserProfileOut(
         user_id=current_user.id,
         email=current_user.email,
@@ -178,6 +203,7 @@ def get_my_profile(
         appearance=appearance,
         ai_config=ai_config,
         primary_currency=primary_currency,
+        github_community=github_community,
     )
 
 
@@ -202,12 +228,13 @@ async def patch_my_profile(
             appearance_json=_patched_appearance(None, req),
             ai_config_json=_dump_appearance_json(req.ai_config),
             primary_currency=(req.primary_currency.upper() if req.primary_currency is not None else None),
+            github_community_json=_dump_appearance_json(req.github_community),
             updated_at=now,
         )
         db.add(profile)
     else:
         # 只更新显式提供的字段，None 表示不改。这样 mobile 切单项配色时
-        # 不会把其它字段清掉；反之亦然。appearance / ai_config 例外:客户端
+        # 不会把其它字段清掉；反之亦然。appearance / ai_config / github_community 例外:客户端
         # 传 {} 时视为清空（_dump_appearance_json 返回 None），传 dict 时
         # 整体替换。分类排序通过独立字段更新。
         if req.display_name is not None:
@@ -222,35 +249,50 @@ async def patch_my_profile(
             profile.ai_config_json = _dump_appearance_json(req.ai_config)
         if req.primary_currency is not None:
             profile.primary_currency = req.primary_currency.upper()
+        if req.github_community is not None:
+            profile.github_community_json = _dump_appearance_json(req.github_community)
         profile.updated_at = now
     db.commit()
     db.refresh(profile)
     logger.info(
-        "profile_patch: user=%s display_name=%s income_is_red=%s theme=%s appearance=%s ai_config_len=%s avatar_version=%s primary_currency=%s",
+        "profile_patch: user=%s display_name=%s income_is_red=%s theme=%s appearance=%s ai_config_len=%s github_community_len=%s avatar_version=%s primary_currency=%s",
         current_user.id,
         profile.display_name,
         profile.income_is_red,
         profile.theme_primary_color,
         profile.appearance_json,
         len(profile.ai_config_json or ""),
+        len(profile.github_community_json or ""),
         profile.avatar_version,
         profile.primary_currency,
     )
     appearance = _parse_appearance_json(profile.appearance_json)
-    ai_config = _parse_appearance_json(profile.ai_config_json)
+    ai_config = _parse_appearance_json(
+        profile.ai_config_json,
+        field_name="ai_config_json",
+        redact_on_error=True,
+    )
+    github_community = _parse_appearance_json(
+        profile.github_community_json,
+        field_name="github_community_json",
+        redact_on_error=True,
+    )
+    ws_payload: dict[str, Any] = {
+        "avatar_version": profile.avatar_version,
+        "display_name": profile.display_name,
+        "income_is_red": profile.income_is_red,
+        "theme_primary_color": profile.theme_primary_color,
+        "appearance": appearance,
+        "primary_currency": profile.primary_currency,
+        # ai_config / github_community 可能很大且包含敏感凭据（API Key / GitHub Token），
+        # WS payload 绝不塞明文，客户端收到 profile_change 后自己拉 /profile/me 即可。
+    }
+    if req.github_community is not None:
+        ws_payload["github_community_updated"] = True
     await _broadcast_profile_change(
         request,
         user_id=current_user.id,
-        payload={
-            "avatar_version": profile.avatar_version,
-            "display_name": profile.display_name,
-            "income_is_red": profile.income_is_red,
-            "theme_primary_color": profile.theme_primary_color,
-            "appearance": appearance,
-            "primary_currency": profile.primary_currency,
-            # ai_config 可能很大(providers 数组里若干对象),WS payload 不塞,
-            # 客户端收到 profile_change 自己拉 /profile/me 即可。
-        },
+        payload=ws_payload,
     )
     return UserProfileOut(
         user_id=current_user.id,
@@ -268,6 +310,7 @@ async def patch_my_profile(
         appearance=appearance,
         ai_config=ai_config,
         primary_currency=profile.primary_currency,
+        github_community=github_community,
     )
 
 

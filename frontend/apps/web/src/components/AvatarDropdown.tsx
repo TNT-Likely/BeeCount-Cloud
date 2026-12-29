@@ -20,8 +20,15 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 
+import type { GitHubCommunitySyncPayload } from '@beecount/api-client'
 import type { AppSection, NavItem } from '@beecount/web-features'
 import { useLocale, useT, useTheme } from '@beecount/ui'
+
+import { getActiveGitHubHonorTier } from '../lib/githubCommunity'
+import {
+  CommunityAvatarHalo,
+  CommunityHonorBadge,
+} from './community/GitHubHonorBadge'
 
 // Settings 子项的 key → icon 映射。avatarMenuItems 动态传入,根据 item.key
 // 反查对应 icon。新增 settings 子页时在这里加一行即可。
@@ -54,6 +61,7 @@ interface Props {
     display_name: string | null
     avatar_url: string | null
     avatar_version: number | null
+    github_community?: GitHubCommunitySyncPayload | null
   }
   currentSection: AppSection
   isAdminUser: boolean
@@ -79,6 +87,7 @@ export function AvatarDropdown({
   const { mode: themeMode, setMode: setThemeMode } = useTheme()
 
   const avatarSrc = withAvatarCacheBust(profileMe.avatar_url, profileMe.avatar_version)
+  const honorTier = getActiveGitHubHonorTier(profileMe.github_community)
 
   return (
     <div className="group relative" tabIndex={-1}>
@@ -87,44 +96,66 @@ export function AvatarDropdown({
         className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
         title={profileMe.display_name || profileMe.email}
       >
-        {avatarSrc ? (
-          <img
-            // key 跟 avatar_version 绑定:服务端 bump 版本号后 React 会重挂载
-            // <img>,彻底绕开浏览器 disk cache 把旧帧当新 URL 继续复用的场景
-            key={profileMe.avatar_version ?? 0}
-            src={avatarSrc}
-            alt=""
-            className="h-8 w-8 rounded-full border border-border/40 object-cover"
-          />
-        ) : (
-          <div className="flex h-8 w-8 items-center justify-center rounded-full border border-border/40 bg-muted text-[11px] font-semibold text-muted-foreground">
-            {profileMe.email.slice(0, 1).toUpperCase()}
-          </div>
-        )}
+        <CommunityAvatarHalo tier={honorTier} size={32} compact>
+          {avatarSrc ? (
+            <img
+              // key 跟 avatar_version 绑定:服务端 bump 版本号后 React 会重挂载
+              // <img>,彻底绕开浏览器 disk cache 把旧帧当新 URL 继续复用的场景
+              key={profileMe.avatar_version ?? 0}
+              src={avatarSrc}
+              alt=""
+              className={
+                honorTier === 'none'
+                  ? 'h-8 w-8 rounded-full border border-border/40 object-cover'
+                  : 'h-full w-full rounded-full object-cover'
+              }
+            />
+          ) : (
+            <div
+              className={
+                honorTier === 'none'
+                  ? 'flex h-8 w-8 items-center justify-center rounded-full border border-border/40 bg-muted text-[11px] font-semibold text-muted-foreground'
+                  : 'flex h-full w-full items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-muted-foreground'
+              }
+            >
+              {profileMe.email.slice(0, 1).toUpperCase()}
+            </div>
+          )}
+        </CommunityAvatarHalo>
       </button>
       {/* 悬浮面板 —— 默认透明不接收指针,hover/focus 状态打开 */}
       <div className="invisible absolute right-0 top-full z-50 w-60 pt-2 opacity-0 transition-[opacity,visibility] duration-150 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100">
         <div className="rounded-xl border border-border/60 bg-card/95 p-1.5 shadow-xl backdrop-blur">
-          {/* 头部:角色标识 + email。display_name 跟 email 重复已删;
-              admin/user 用 ShieldCheck/UserRound 区分 + tooltip 显示完整角色名。 */}
-          <div className="flex items-center gap-1.5 px-2 py-2">
-            <span
-              className="min-w-0 flex-1 truncate text-[12px] font-medium text-muted-foreground"
-              title={profileMe.email}
-            >
-              {profileMe.email}
-            </span>
-            <span
-              className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
-                isAdminUser
-                  ? 'bg-primary/15 text-primary'
-                  : 'bg-muted text-muted-foreground'
-              }`}
-            >
-              {isAdminUser
-                ? t('enum.platformRole.admin')
-                : t('enum.platformRole.user')}
-            </span>
+          {/* 头部:角色标识 + email + 荣誉等级徽章 */}
+          <div className="space-y-1.5 px-2 py-2">
+            <div className="flex items-center gap-1.5">
+              <span
+                className="min-w-0 flex-1 truncate text-[12px] font-medium text-muted-foreground"
+                title={profileMe.email}
+              >
+                {profileMe.email}
+              </span>
+              <span
+                className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
+                  isAdminUser
+                    ? 'bg-primary/15 text-primary'
+                    : 'bg-muted text-muted-foreground'
+                }`}
+              >
+                {isAdminUser
+                  ? t('enum.platformRole.admin')
+                  : t('enum.platformRole.user')}
+              </span>
+            </div>
+            {honorTier !== 'none' ? (
+              <div>
+                <CommunityHonorBadge
+                  tier={honorTier}
+                  compact
+                  onClick={() => onNavigate('settings-profile')}
+                />
+              </div>
+            ) : null}
           </div>
           <div className="mx-1 h-px bg-border/60" />
 

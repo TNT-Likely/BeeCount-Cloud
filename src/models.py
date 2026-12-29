@@ -159,6 +159,10 @@ class UserProfile(Base):
     # `baseCurrency`,PATCH /profile/me key `primary_currency`。大写 ISO 代码,
     # 预留 16 位对齐既有币种列宽。null = 客户端按自己的规则初始化,server 不猜。
     primary_currency: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # GitHub 社区荣誉 JSON blob:version / token(只读,敏感) / tokenInvalid /
+    # updatedAt / profile / prefs。只在登录用户自己的 /profile/me 上传下行,
+    # 日志与 WS 广播绝不输出明文。
+    github_community_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
