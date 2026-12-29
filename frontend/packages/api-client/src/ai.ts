@@ -1,6 +1,6 @@
 import { API_BASE, authedGet, authedPost } from './http'
 import { ApiError, extractApiError } from './errors'
-import type { RagIndexStatus } from './types'
+import type { AIThinkingEffort, AIThinkingMode, RagIndexStatus } from './types'
 
 export type AskSource = {
   doc_path: string
@@ -19,6 +19,8 @@ export type AskRequest = {
   query: string
   /** 'zh' | 'zh-CN' | 'zh-TW' | 'en' */
   locale: string
+  thinking_mode?: AIThinkingMode
+  thinking_effort?: AIThinkingEffort
 }
 
 /** 当前用户可读取文档索引状态；实际更新仍由管理员接口控制。 */
@@ -52,6 +54,13 @@ export async function* streamAsk(
   token: string,
   options: AskRequest,
 ): AsyncGenerator<AskEvent> {
+  const payload: AskRequest = {
+    query: options.query,
+    locale: options.locale,
+    ...(options.thinking_mode !== undefined ? { thinking_mode: options.thinking_mode } : {}),
+    ...(options.thinking_effort !== undefined ? { thinking_effort: options.thinking_effort } : {}),
+  }
+
   const response = await fetch(`${API_BASE}/ai/ask`, {
     method: 'POST',
     headers: {
@@ -59,7 +68,7 @@ export async function* streamAsk(
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
     },
-    body: JSON.stringify(options),
+    body: JSON.stringify(payload),
   })
 
   if (!response.ok) {

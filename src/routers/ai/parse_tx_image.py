@@ -43,6 +43,7 @@ from ...services.ai import (
     call_chat_json,
     get_user_custom_prompt,
     resolve_vision_provider,
+    sanitize_error_message,
 )
 from ...services.ai.image_cache import store_image
 
@@ -146,7 +147,10 @@ async def parse_tx_image(
     except ChatProviderError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail={"error_code": "AI_PROVIDER_ERROR", "message": str(exc)[:200]},
+            detail={
+                "error_code": "AI_PROVIDER_ERROR",
+                "message": sanitize_error_message(str(exc))[:200],
+            },
         )
 
     try:

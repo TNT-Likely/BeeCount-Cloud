@@ -86,7 +86,11 @@ def public_version() -> dict:
 @app.get(f"{settings.api_prefix}/web-config")
 def public_web_config() -> dict:
     """仅公开 Web 展示开关，不暴露实例密钥或其它配置。"""
-    return {"project_partnerships_enabled": get_settings().project_partnerships_enabled}
+    current = get_settings()
+    return {
+        "project_partnerships_enabled": current.project_partnerships_enabled,
+        "ai_domestic_only": current.ai_domestic_only,
+    }
 
 app.state.ws_manager = WSConnectionManager()
 

@@ -53,7 +53,7 @@ def build_ask_messages(
     chunks: list[RetrievedChunk],
     lang: str = "zh",
 ) -> list[dict[str, str]]:
-    """拼出 OpenAI-compatible /chat/completions 的 messages 数组。"""
+    """拼出标准聊天接口 /chat/completions 的 messages 数组。"""
     system = _SYSTEM_ZH if lang.startswith("zh") else _SYSTEM_EN
     parts: list[str] = []
     for i, c in enumerate(chunks, 1):
@@ -336,7 +336,7 @@ def build_parse_tx_image_messages(
     image_data_url: str,
     custom_prompt_template: str | None = None,
 ) -> list[dict[str, object]]:
-    """B2 截图记账 — 拼 OpenAI vision API messages。
+    """B2 截图记账 — 拼标准多模态视觉 API messages。
 
     image_data_url: `data:image/jpeg;base64,...` 格式
     accounts: (名称, 币种) 列表;币种 ≠ 账本主币种时会在 prompt 里标注
@@ -377,7 +377,7 @@ def build_parse_tx_text_messages(
     locale: str = "zh",
     custom_prompt_template: str | None = None,
 ) -> list[dict[str, object]]:
-    """B3 文字记账 — 拼 OpenAI chat API messages。参数语义同 [build_parse_tx_image_messages]。"""
+    """B3 文字记账 — 拼标准聊天 API messages。参数语义同 [build_parse_tx_image_messages]。"""
     is_zh = (locale or "zh").lower().startswith("zh")
     template = custom_prompt_template or (_PARSE_TX_TEXT_ZH if is_zh else _PARSE_TX_TEXT_EN)
     schema = _TX_DRAFTS_SCHEMA_ZH if is_zh else _TX_DRAFTS_SCHEMA_EN

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   BookOpen,
@@ -15,6 +15,8 @@ import {
   ApiError,
   fetchAskDocsIndexStatus,
   refreshRagIndex,
+  type AIThinkingEffort,
+  type AIThinkingMode,
   type AskEvent,
   type AskSource,
   type RagIndexStatus,
@@ -33,6 +35,12 @@ import {
 } from '@beecount/ui'
 
 import { useAuth } from '../../context/AuthContext'
+import { useWebConfig } from '../../context/WebConfigContext'
+import {
+  inferThinkingControl,
+  resolveActiveSceneSelection,
+  sanitizeDiagnosticError,
+} from '../../lib/aiProviderTemplates'
 import { getRagLatestState, shouldShowRagUpdate } from '../../lib/ragStatus'
 
 type Status = 'idle' | 'streaming' | 'done' | 'error' | 'fallback'
@@ -63,13 +71,16 @@ export type AskDialogProps = {
 export function AskDialog({ open, initialQuery, onOpenChange }: AskDialogProps) {
   const t = useT()
   const { locale } = useLocale()
-  const { token, isAdmin } = useAuth()
+  const { token, isAdmin, profileMe } = useAuth()
+  const { aiDomesticOnly } = useWebConfig()
   const toast = useToast()
 
   // 「正在跑的问题」— 跟用户输入的 follow-up 区分
   const [activeQuery, setActiveQuery] = useState(initialQuery)
   // 输入框里跟随用户打字的临时 query
   const [draft, setDraft] = useState(initialQuery)
+  // 重试 epoch(避免给 query 拼空格 hack)
+  const [runEpoch, setRunEpoch] = useState(0)
 
   const [answer, setAnswer] = useState('')
   const [sources, setSources] = useState<AskSource[]>([])
@@ -78,6 +89,38 @@ export function AskDialog({ open, initialQuery, onOpenChange }: AskDialogProps) 
   const [fallback, setFallback] = useState<FallbackKind | null>(null)
   const [docsStatus, setDocsStatus] = useState<RagIndexStatus | null>(null)
   const [isRefreshingDocs, setIsRefreshingDocs] = useState(false)
+
+  // 当前对话模型思考能力 + 本次弹窗临时覆盖(默认跟随设置)
+  const aiConfig = profileMe?.ai_config ?? null
+  const activeChat = useMemo(
+    () => resolveActiveSceneSelection(aiConfig, 'chat', aiDomesticOnly),
+    [aiConfig, aiDomesticOnly],
+  )
+  const thinkingCap = useMemo(
+    () =>
+      activeChat
+        ? inferThinkingControl(activeChat.provider, activeChat.modelId)
+        : { control: 'unsupported' as const, efforts: [] as AIThinkingEffort[] },
+    [activeChat],
+  )
+  const canControlThinking =
+    thinkingCap.control === 'toggle' || thinkingCap.control === 'effortLevels'
+  const savedThinkingMode: AIThinkingMode =
+    (aiConfig?.thinking?.thinkingMode as AIThinkingMode | undefined) ?? 'followModel'
+  const savedThinkingEffort: AIThinkingEffort =
+    (aiConfig?.thinking?.thinkingEffort as AIThinkingEffort | undefined) ?? 'high'
+
+  const [thinkingOverride, setThinkingOverride] = useState<'default' | 'off' | 'on'>('default')
+  const [effortOverride, setEffortOverride] = useState<AIThinkingEffort | null>(null)
+  const [lastRunThinkingKey, setLastRunThinkingKey] = useState('default:')
+  const currentThinkingKey = `${thinkingOverride}:${effortOverride ?? ''}`
+
+  const thinkingOverrideRef = useRef(thinkingOverride)
+  thinkingOverrideRef.current = thinkingOverride
+  const effortOverrideRef = useRef(effortOverride)
+  effortOverrideRef.current = effortOverride
+  const thinkingControlRef = useRef(thinkingCap.control)
+  thinkingControlRef.current = thinkingCap.control
 
   const cancelRef = useRef(false)
   const answerScrollRef = useRef<HTMLDivElement>(null)
@@ -91,6 +134,9 @@ export function AskDialog({ open, initialQuery, onOpenChange }: AskDialogProps) 
       setStatus('idle')
       setErrorMsg(null)
       setFallback(null)
+      setThinkingOverride('default')
+      setEffortOverride(null)
+      setLastRunThinkingKey('default:')
     }
   }, [open])
 
@@ -120,12 +166,21 @@ export function AskDialog({ open, initialQuery, onOpenChange }: AskDialogProps) 
     setStatus('streaming')
     setErrorMsg(null)
     setFallback(null)
+    setLastRunThinkingKey(`${thinkingOverrideRef.current}:${effortOverrideRef.current ?? ''}`)
 
     void (async () => {
       try {
-        for await (const ev of streamAsk(token, { query: activeQuery, locale })) {
+        const modeOverride = thinkingOverrideRef.current
+        const effOverride = effortOverrideRef.current
+        const supportsEffort = thinkingControlRef.current === 'effortLevels'
+        for await (const ev of streamAsk(token, {
+          query: activeQuery,
+          locale,
+          ...(modeOverride !== 'default' ? { thinking_mode: modeOverride } : {}),
+          ...(supportsEffort && effOverride !== null ? { thinking_effort: effOverride } : {}),
+        })) {
           if (cancelRef.current) return
-          handleEvent(ev, setAnswer, setSources, setStatus, setErrorMsg)
+          handleEvent(ev, setAnswer, setSources, setStatus, setErrorMsg, aiDomesticOnly)
         }
       } catch (err) {
         if (cancelRef.current) return
@@ -136,18 +191,18 @@ export function AskDialog({ open, initialQuery, onOpenChange }: AskDialogProps) 
           else if (err.code === 'AI_EMBEDDING_UNAVAILABLE') setFallback('embedding-unavailable')
           else {
             setFallback('unknown')
-            setErrorMsg(err.message)
+            setErrorMsg(sanitizeDiagnosticError(err.message, aiDomesticOnly))
           }
           return
         }
         setStatus('error')
-        setErrorMsg(String(err))
+        setErrorMsg(sanitizeDiagnosticError(String(err), aiDomesticOnly))
       }
     })()
     return () => {
       cancelRef.current = true
     }
-  }, [open, activeQuery, locale, token])
+  }, [open, activeQuery, runEpoch, locale, token, aiDomesticOnly])
 
   // 同步 initialQuery → draft / activeQuery(打开时 / 外部换问题)
   useEffect(() => {
@@ -166,9 +221,14 @@ export function AskDialog({ open, initialQuery, onOpenChange }: AskDialogProps) 
 
   const submitFollowup = useCallback(() => {
     const q = draft.trim().replace(/^\?+\s*/, '') // 兼容用户带 `?` 前缀
-    if (!q || q === activeQuery) return
+    if (!q) return
+    if (q === activeQuery) {
+      if (currentThinkingKey === lastRunThinkingKey) return
+      setRunEpoch((n) => n + 1)
+      return
+    }
     setActiveQuery(q)
-  }, [draft, activeQuery])
+  }, [draft, activeQuery, currentThinkingKey, lastRunThinkingKey])
 
   const handleCopy = useCallback(() => {
     if (!answer) return
@@ -177,17 +237,9 @@ export function AskDialog({ open, initialQuery, onOpenChange }: AskDialogProps) 
   }, [answer, toast, t])
 
   const handleRetry = useCallback(() => {
-    // 同 query,触发重跑(用 timestamp 强制 effect 重新执行)
-    setActiveQuery((prev) => prev) // no-op
-    // 实际:先 reset 状态再设回去
-    setAnswer('')
-    setSources([])
-    setStatus('streaming')
-    setErrorMsg(null)
-    setFallback(null)
-    // 用一个 epoch 触发 effect 重跑
-    setActiveQuery((prev) => prev + ' ') // 加空格让 effect dep 变,完事 trim
-  }, [])
+    if (!activeQuery.trim()) return
+    setRunEpoch((n) => n + 1)
+  }, [activeQuery])
 
   const handleRefreshDocs = useCallback(async () => {
     setIsRefreshingDocs(true)
@@ -225,30 +277,99 @@ export function AskDialog({ open, initialQuery, onOpenChange }: AskDialogProps) 
         </DialogHeader>
 
         {/* 输入框(显示当前 query,可改) — 回车提交 follow-up */}
-        <div className="flex items-center gap-2 border-b border-border/40 px-4 py-3">
-          <Input
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                e.preventDefault()
-                submitFollowup()
+        <div className="space-y-2 border-b border-border/40 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <Input
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  submitFollowup()
+                }
+              }}
+              placeholder={t('cmdk.ai.dialog.placeholder')}
+              className="h-9 flex-1"
+              autoFocus
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={
+                !draft.trim() ||
+                (draft.trim() === activeQuery && currentThinkingKey === lastRunThinkingKey) ||
+                status === 'streaming'
               }
-            }}
-            placeholder={t('cmdk.ai.dialog.placeholder')}
-            className="h-9 flex-1"
-            autoFocus
-          />
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={!draft.trim() || draft.trim() === activeQuery || status === 'streaming'}
-            onClick={submitFollowup}
-            aria-label={t('cmdk.ai.dialog.submit')}
-          >
-            <Send className="h-3.5 w-3.5" />
-          </Button>
+              onClick={submitFollowup}
+              aria-label={t('cmdk.ai.dialog.submit')}
+            >
+              <Send className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+
+          {canControlThinking ? (
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <span className="inline-flex items-center gap-1 text-muted-foreground">
+                <Sparkles className="h-3 w-3 text-primary" />
+                {t('cmdk.ai.thinkingControl.label')}
+              </span>
+              <div className="inline-flex rounded-full border border-border/60 bg-muted/30 p-0.5">
+                {(
+                  [
+                    { value: 'default', labelKey: 'cmdk.ai.thinkingControl.default' },
+                    { value: 'off', labelKey: 'cmdk.ai.thinkingControl.off' },
+                    { value: 'on', labelKey: 'cmdk.ai.thinkingControl.on' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    disabled={status === 'streaming'}
+                    onClick={() => {
+                      setThinkingOverride(opt.value)
+                      if (opt.value !== 'on') setEffortOverride(null)
+                    }}
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium transition disabled:opacity-50 ${
+                      thinkingOverride === opt.value
+                        ? 'bg-card text-foreground shadow-sm'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {t(opt.labelKey)}
+                  </button>
+                ))}
+              </div>
+
+              {thinkingCap.control === 'effortLevels' &&
+              (thinkingOverride === 'on' ||
+                (thinkingOverride === 'default' && savedThinkingMode === 'on')) ? (
+                <div className="inline-flex rounded-full border border-border/60 bg-muted/30 p-0.5">
+                  {(thinkingCap.efforts.length > 0
+                    ? thinkingCap.efforts
+                    : (['low', 'high', 'max'] as AIThinkingEffort[])
+                  ).map((eff) => {
+                    const activeEff = effortOverride ?? savedThinkingEffort
+                    return (
+                      <button
+                        key={eff}
+                        type="button"
+                        disabled={status === 'streaming'}
+                        onClick={() => setEffortOverride(eff)}
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium transition disabled:opacity-50 ${
+                          activeEff === eff
+                            ? 'bg-card text-foreground shadow-sm'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        {t(`ai.thinking.effort.${eff}`)}
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         {/* 主体 */}
@@ -408,6 +529,7 @@ function handleEvent(
   setSources: (s: AskSource[]) => void,
   setStatus: (s: Status) => void,
   setErrorMsg: (m: string | null) => void,
+  domesticOnly: boolean,
 ) {
   switch (ev.type) {
     case 'chunk':
@@ -421,7 +543,7 @@ function handleEvent(
       break
     case 'error':
       setStatus('error')
-      setErrorMsg(`${ev.error_code}: ${ev.message}`)
+      setErrorMsg(sanitizeDiagnosticError(`${ev.error_code}: ${ev.message}`, domesticOnly))
       break
   }
 }

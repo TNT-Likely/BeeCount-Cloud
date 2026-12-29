@@ -11,7 +11,9 @@ import { AlertTriangle, Loader2 } from 'lucide-react'
 
 import { type AICapabilityBinding, type AIProvider } from '@beecount/api-client'
 
+import { useWebConfig } from '../../context/WebConfigContext'
 import { capabilitiesBoundTo } from '../../lib/aiConfigMerge'
+import { isProviderUnavailable } from '../../lib/aiProviderTemplates'
 
 interface Props {
   open: boolean
@@ -35,18 +37,25 @@ export function ProviderDeleteDialog({
   onClose,
 }: Props) {
   const t = useT()
+  const { aiDomesticOnly } = useWebConfig()
   if (!target) return null
 
   const boundCaps = capabilitiesBoundTo(binding, target.id)
   const capLabels = boundCaps
     .map((c) =>
-      c === 'text'
-        ? t('ai.binding.text')
-        : c === 'vision'
-          ? t('ai.binding.vision')
-          : t('ai.binding.speech'),
+      c === 'chat'
+        ? t('ai.binding.chat')
+        : c === 'text'
+          ? t('ai.binding.text')
+          : c === 'vision'
+            ? t('ai.binding.vision')
+            : t('ai.binding.speech'),
     )
     .join('、')
+
+  const displayName = isProviderUnavailable(target, aiDomesticOnly)
+    ? (t('ai.providers.legacyUnavailableName') as string)
+    : target.name
 
   return (
     <Dialog open={open} onOpenChange={(v) => !v && !saving && onClose()}>
@@ -54,7 +63,7 @@ export function ProviderDeleteDialog({
         <DialogHeader className="border-b border-border/60 px-6 py-4">
           <DialogTitle className="flex items-center gap-2 text-base">
             <AlertTriangle className="h-4 w-4 text-destructive" />
-            {t('ai.editor.providers.delete.title', { name: target.name })}
+            {t('ai.editor.providers.delete.title', { name: displayName })}
           </DialogTitle>
         </DialogHeader>
 

@@ -144,6 +144,9 @@ class Settings(BaseSettings):
     # AI outbound HTTP SSL 校验。本地走自签根证书代理(MITM)调试时可临时关掉。
     # 默认 true — 生产 / docker 部署千万别关,关了会被中间人篡改流量也不知。
     ai_http_verify_ssl: bool = Field(default=True, alias="AI_HTTP_VERIFY_SSL")
+    # AI 服务商区域开关。默认 False，支持国内外全部 11 家一线主流服务商；
+    # 仅当运营者显式配置 AI_DOMESTIC_ONLY=true 时启用国内合规拦截与目录过滤。
+    ai_domestic_only: bool = Field(default=False, alias="AI_DOMESTIC_ONLY")
 
     # ===== 汇率代理(多币种 MVP)=====
     # 设计:BeeCount 仓 .docs/multi-currency/03-tech-design-cloud.md §五。

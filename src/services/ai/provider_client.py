@@ -1,6 +1,6 @@
-"""Provider client — 解析 user.ai_config_json 拿 chat provider + 调用 OpenAI-compatible API。
+"""Provider client — 解析 user.ai_config_json 拿服务商/模型配置 + 调用标准聊天接口 API。
 
-跟 mobile lib/services/ai/ai_provider_config.dart 的 schema 对齐:
+跟 mobile lib/ai/providers/ai_provider_config.dart 的 schema 对齐:
 
     ai_config = {
         "providers": [
@@ -10,13 +10,25 @@
                 "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
                 "textModel": "glm-4-flash",
                 "visionModel": "glm-4v-flash",
+                "templateId": "zhipu_glm",
+                "protocol": "zhipu",
+                "savedModels": [...],
                 ...
             }
         ],
         "binding": {
+            "chatProviderId": "deepseek",
+            "chatModelId": "deepseek-chat",
             "textProviderId": "zhipu_glm",
+            "textModelId": "glm-4-flash",
             "visionProviderId": "zhipu_glm",
+            "visionModelId": "glm-4v-flash",
             ...
+        },
+        "thinking": {
+            "thinkingMode": "followModel",
+            "thinkingEffort": "high",
+            "bookkeepingThinkingMode": "off",
         }
     }
 """
@@ -25,13 +37,30 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Any, AsyncIterator
+from typing import Any
 
 import httpx
 
 from ...config import get_settings
 from ...models import User, UserProfile
+from .presets import (
+    ON_DEVICE_PROVIDER_ID,
+    UNAVAILABLE_PROVIDER_MESSAGE,
+    VALID_THINKING_EFFORTS,
+    VALID_THINKING_MODES,
+    build_thinking_params,
+    find_saved_model,
+    infer_thinking_control,
+    is_model_allowed,
+    is_provider_unavailable,
+    resolve_model_for_kind,
+    resolve_protocol,
+    resolve_template,
+    sanitize_error_message,
+    thinking_wire_style_for,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +81,7 @@ async def embed_query(query: str) -> list[float]:
     settings = get_settings()
     if not settings.embedding_api_key:
         raise EmbeddingNotConfiguredError(
-            "EMBEDDING_API_KEY 未配置;请在 .env 文件或环境变量设置 SiliconFlow / OpenAI key"
+            "EMBEDDING_API_KEY 未配置;请在 .env 文件或环境变量设置向量模型服务密钥"
         )
     async with httpx.AsyncClient(
         timeout=settings.embedding_timeout,
@@ -71,18 +100,27 @@ async def embed_query(query: str) -> list[float]:
     return [float(x) for x in embedding]
 
 
-# Chat provider 解析 ──────────────────────────────────────────────────────────
+# Chat / Text / Vision / Speech provider 解析 ────────────────────────────────
 
 
 @dataclass(frozen=True)
 class ChatProviderConfig:
-    """从 user.ai_config_json 解析出的 chat 配置。"""
+    """从 user.ai_config_json 解析出的 provider 与思考参数配置。"""
 
     provider_id: str
     base_url: str
     api_key: str
-    model: str           # textModel
+    model: str
     name: str | None = None
+    template_id: str | None = None
+    protocol: str = "standardChat"
+    thinking_wire_style: str = "enableThinkingBool"
+    thinking_control: str = "unsupported"
+    supported_efforts: tuple[str, ...] = ()
+    thinking_mode: str = "followModel"
+    thinking_effort: str = "high"
+    is_known_preset: bool = False
+    explicitly_unsupported_thinking: bool = False
 
 
 class ChatProviderError(RuntimeError):
@@ -94,7 +132,12 @@ class NoChatProviderError(ChatProviderError):
 
 
 def resolve_chat_provider(user: User, profile: UserProfile | None) -> ChatProviderConfig:
-    """从 user profile 拿 text provider 配置;没配 / 不完整时 raise NoChatProviderError。"""
+    """从 user profile 拿 chat provider 配置（优先 chatProviderId，未配回退 textProviderId）。"""
+    return _resolve_provider_by_kind(profile, kind="chat")
+
+
+def resolve_text_provider(user: User, profile: UserProfile | None) -> ChatProviderConfig:
+    """从 user profile 拿 text 记账 provider 配置（独立使用 textProviderId + bookkeepingThinkingMode）。"""
     return _resolve_provider_by_kind(profile, kind="text")
 
 
@@ -103,9 +146,9 @@ class NoVisionProviderError(ChatProviderError):
 
 
 def resolve_vision_provider(user: User, profile: UserProfile | None) -> ChatProviderConfig:
-    """从 user profile 拿 vision provider 配置(用 visionProviderId + visionModel)。
+    """从 user profile 拿 vision provider 配置(用 visionProviderId + visionModelId/visionModel)。
 
-    没配 → NoVisionProviderError(让前端跳官网 / 引导去 mobile 配)。
+    没配 → NoVisionProviderError(让前端跳官网 / 引导去配置)。
     """
     return _resolve_provider_by_kind(
         profile,
@@ -114,15 +157,20 @@ def resolve_vision_provider(user: User, profile: UserProfile | None) -> ChatProv
     )
 
 
+def _clean_str(val: Any) -> str:
+    return val.strip() if isinstance(val, str) else ""
+
+
 def _resolve_provider_by_kind(
     profile: UserProfile | None,
     *,
-    kind: str,  # "text" | "vision"
+    kind: str,  # "chat" | "text" | "vision" | "speech"
     not_found_exc: type[ChatProviderError] = NoChatProviderError,
 ) -> ChatProviderConfig:
-    """B2/B3 复用的 provider 解析 — 跟 resolve_chat_provider 同模式,只是
-    binding 字段名 + provider 字段名按 kind 切。
-    """
+    """4 场景统一的 provider 解析：支持新旧 schema、savedModels、国内合规与思考配置。"""
+    if kind not in ("chat", "text", "vision", "speech"):
+        raise ValueError(f"unsupported provider kind: {kind!r}")
+
     if profile is None or not profile.ai_config_json:
         raise not_found_exc(f"user has no ai_config (kind={kind})")
 
@@ -134,33 +182,98 @@ def _resolve_provider_by_kind(
     if not isinstance(cfg, dict):
         raise not_found_exc("ai_config not a dict")
 
-    binding_key = "textProviderId" if kind == "text" else "visionProviderId"
-    model_key = "textModel" if kind == "text" else "visionModel"
+    raw_binding = cfg.get("binding")
+    binding: dict[str, Any] = raw_binding if isinstance(raw_binding, dict) else {}
+    raw_thinking = cfg.get("thinking")
+    thinking: dict[str, Any] = raw_thinking if isinstance(raw_thinking, dict) else {}
 
-    binding = cfg.get("binding") if isinstance(cfg.get("binding"), dict) else {}
-    provider_id = binding.get(binding_key)
+    if kind == "chat":
+        chat_pid = _clean_str(binding.get("chatProviderId"))
+        if chat_pid:
+            provider_id = chat_pid
+            bound_model_id = _clean_str(binding.get("chatModelId"))
+        else:
+            provider_id = _clean_str(binding.get("textProviderId"))
+            bound_model_id = _clean_str(binding.get("textModelId"))
+        legacy_model_key = "textModel"
+        binding_desc = "chatProviderId/textProviderId"
+    elif kind == "text":
+        provider_id = _clean_str(binding.get("textProviderId"))
+        bound_model_id = _clean_str(binding.get("textModelId"))
+        legacy_model_key = "textModel"
+        binding_desc = "textProviderId"
+    elif kind == "vision":
+        provider_id = _clean_str(binding.get("visionProviderId"))
+        bound_model_id = _clean_str(binding.get("visionModelId"))
+        legacy_model_key = "visionModel"
+        binding_desc = "visionProviderId"
+    else:
+        provider_id = _clean_str(binding.get("speechProviderId"))
+        bound_model_id = _clean_str(binding.get("speechModelId"))
+        legacy_model_key = "audioModel"
+        binding_desc = "speechProviderId"
+
     if not provider_id:
-        raise not_found_exc(f"{binding_key} not bound")
+        raise not_found_exc(f"{binding_desc} not bound")
 
-    providers = cfg.get("providers") if isinstance(cfg.get("providers"), list) else []
+    if provider_id == ON_DEVICE_PROVIDER_ID:
+        raise not_found_exc("on-device provider is unavailable on cloud")
+
+    raw_providers = cfg.get("providers")
+    providers: list[Any] = raw_providers if isinstance(raw_providers, list) else []
     matched: dict[str, Any] | None = None
     for p in providers:
         if isinstance(p, dict) and p.get("id") == provider_id:
             matched = p
             break
     if matched is None:
-        raise not_found_exc(f"provider {provider_id!r} not found")
+        raise not_found_exc(f"provider {sanitize_error_message(provider_id)!r} not found")
 
-    api_key = matched.get("apiKey") or ""
-    base_url = matched.get("baseUrl") or ""
-    model = matched.get(model_key) or ""
+    protocol = resolve_protocol(matched)
+    if protocol == "onDevice":
+        raise not_found_exc("on-device provider is unavailable on cloud")
+
+    if is_provider_unavailable(matched):
+        raise not_found_exc(UNAVAILABLE_PROVIDER_MESSAGE)
+
+    api_key = _clean_str(matched.get("apiKey"))
+    base_url = _clean_str(matched.get("baseUrl"))
+    model = resolve_model_for_kind(matched, kind, preferred_model_id=bound_model_id)
 
     if not api_key:
         raise not_found_exc(f"provider {provider_id!r} apiKey empty")
     if not base_url:
         raise not_found_exc(f"provider {provider_id!r} baseUrl empty")
     if not model:
-        raise not_found_exc(f"provider {provider_id!r} {model_key} empty")
+        raise not_found_exc(f"provider {provider_id!r} {legacy_model_key} empty")
+    if not is_model_allowed(model):
+        raise not_found_exc(UNAVAILABLE_PROVIDER_MESSAGE)
+
+    template = resolve_template(
+        template_id=matched.get("templateId"),
+        provider_id=provider_id,
+        base_url=base_url,
+    )
+    is_known_preset = template is not None and not template.is_custom
+    wire_style = thinking_wire_style_for(matched)
+    thinking_control, supported_efforts = infer_thinking_control(matched, model)
+    saved_entry = find_saved_model(matched, model)
+    explicitly_unsupported = bool(
+        saved_entry is not None and saved_entry.get("thinkingControl") == "unsupported"
+    )
+
+    if kind == "chat":
+        raw_mode = thinking.get("thinkingMode")
+        thinking_mode = raw_mode if raw_mode in VALID_THINKING_MODES else "followModel"
+        raw_effort = thinking.get("thinkingEffort")
+        thinking_effort = raw_effort if raw_effort in VALID_THINKING_EFFORTS else "high"
+    elif kind in ("text", "vision"):
+        raw_mode = thinking.get("bookkeepingThinkingMode")
+        thinking_mode = raw_mode if raw_mode in VALID_THINKING_MODES else "off"
+        thinking_effort = "high"
+    else:
+        thinking_mode = "followModel"
+        thinking_effort = "high"
 
     return ChatProviderConfig(
         provider_id=provider_id,
@@ -168,6 +281,37 @@ def _resolve_provider_by_kind(
         api_key=api_key,
         model=model,
         name=matched.get("name"),
+        template_id=_clean_str(matched.get("templateId")) or (template.id if template else None),
+        protocol=protocol,
+        thinking_wire_style=wire_style,
+        thinking_control=thinking_control,
+        supported_efforts=supported_efforts,
+        thinking_mode=thinking_mode,
+        thinking_effort=thinking_effort,
+        is_known_preset=is_known_preset,
+        explicitly_unsupported_thinking=explicitly_unsupported,
+    )
+
+
+def _thinking_params_for_config(
+    config: ChatProviderConfig,
+    *,
+    thinking_mode: str | None = None,
+    thinking_effort: str | None = None,
+) -> dict[str, Any]:
+    effective_mode = thinking_mode if thinking_mode is not None else config.thinking_mode
+    effective_effort = thinking_effort if thinking_effort is not None else config.thinking_effort
+    return build_thinking_params(
+        provider_dict=None,
+        model_id=config.model,
+        mode=effective_mode,
+        effort=effective_effort,
+        thinking_control=config.thinking_control,
+        supported_efforts=config.supported_efforts,
+        thinking_wire_style=config.thinking_wire_style,
+        is_known_preset=config.is_known_preset,
+        explicitly_unsupported=config.explicitly_unsupported_thinking,
+        protocol=config.protocol,
     )
 
 
@@ -246,24 +390,25 @@ class JsonParseFailedError(ChatProviderError):
 
 # 自适应参数剥离 ────────────────────────────────────────────────────────────
 #
-# 不同模型对 OpenAI-compatible 参数有不同约束:推理模型(kimi-k2.5 / o1 / o3 /
-# DeepSeek-R1)把 temperature 锁死成 1,拒绝其他值;部分模型不支持 response_format。
-# 与其按模型/参数名写死兼容分支,不如「听上游报错动态适配」:上游因某个参数报错时
-# 它会点名是哪个参数,我们照它说的把那个参数摘掉重发。
+# 不同模型对标准聊天接口参数有不同约束:推理模型(kimi-k2.5 / DeepSeek-R1 等)
+# 可能锁定 temperature 或不接受部分思考开关 / response_format。
+# 与其按模型写死兼容分支,不如「听上游报错动态适配」:上游因某个可选参数报错时
+# 会点名该参数,我们照它说的摘掉后重发。
 
-# 结构上必须保留的键;其余键(temperature / top_p / response_format / max_tokens …)
-# 都是「可丢的可选参数」:被上游拒绝时摘掉重发。
+# 结构上必须保留的键;其余键(temperature / top_p / response_format / thinking /
+# enable_thinking / reasoning_effort / max_tokens …)被上游拒绝时摘掉重发。
 _REQUIRED_KEYS = frozenset({"model", "messages", "stream"})
-# 防止烂网关让我们无限摘参数空转
-_MAX_PARAM_STRIPS = 3
+# 防止异常网关让我们无限摘参数空转
+_MAX_PARAM_STRIPS = 4
 
 
 def _rejected_param(payload: dict, status_code: int, body: str) -> str | None:
     """上游因「参数不合法」报错时,返回它点名的那个参数(且必须是我们发出去的可丢键)。
 
-    优先结构化 error.param(OpenAI / o1 / o3 错误体里直接给 ``"param": "temperature"``);
+    优先结构化 error.param(部分网关错误体直接给 ``"param": "temperature"``);
     没有该字段(Moonshot 那种 ``invalid temperature: only 1 is allowed for this model``)
-    就扫错误文案里点了我们发出去的哪个键。
+    就按候选键长度降序扫错误文案（避免 `thinking` 抢先匹配 `enable_thinking`），
+    再对思考/推理相关自然语言报错做兜底匹配。
 
     返回 None = 不是参数问题 / 点名的是必须键 / 没的可摘了 → 交给上层照常报错。
     """
@@ -278,11 +423,30 @@ def _rejected_param(payload: dict, status_code: int, body: str) -> str | None:
                 return param
     except (ValueError, TypeError, AttributeError):
         pass
-    # 2) 文案兜底:错误信息点了我们发出去的哪个可丢键
+    # 2) 文案兜底:按候选可选键长度降序匹配
     low = body.lower()
-    for key in payload:
-        if key not in _REQUIRED_KEYS and key.lower() in low:
+    candidate_keys = sorted(
+        (key for key in payload if key not in _REQUIRED_KEYS),
+        key=len,
+        reverse=True,
+    )
+    for key in candidate_keys:
+        if key.lower() in low:
             return key
+    # 3) 思考/推理参数的自然语言报错兜底
+    if status_code in (400, 422):
+        if "reasoning_effort" in payload and (
+            "reasoning effort" in low
+            or "reasoning_effort" in low
+            or "reasoning" in low
+        ):
+            return "reasoning_effort"
+        if "enable_thinking" in payload and (
+            "enable thinking" in low or "thinking" in low
+        ):
+            return "enable_thinking"
+        if "thinking" in payload and ("thinking" in low or "reasoning" in low):
+            return "thinking"
     return None
 
 
@@ -292,7 +456,7 @@ async def _post_chat_adaptive(
     """POST /chat/completions;若上游因某个可选参数报 4xx,摘掉它重发,最多 _MAX_PARAM_STRIPS 次。
 
     普通模型:参数都合法 → 一次成功,行为完全不变。
-    推理模型(k2.5 / o1 / o3 / R1):温度等被锁 → 摘掉 → 用模型默认值,通过。
+    推理模型:温度或思考参数被拒 → 摘掉 → 用模型默认值,通过。
 
     只在「拿到响应且是参数类错误」时重试;超时 / 网络异常照常向上抛(由调用方处理)。
     """
@@ -320,8 +484,10 @@ async def call_chat_json(
     messages: list[dict[str, object]],
     timeout: float = 30.0,
     max_retries: int = 1,
+    thinking_mode: str | None = None,
+    thinking_effort: str | None = None,
 ) -> dict | list:
-    """调 OpenAI-compatible /chat/completions(非 stream),返 JSON。
+    """调标准聊天接口 /chat/completions(非 stream),返 JSON。
 
     重试策略:
     - attempt 0:带 `response_format={"type": "json_object"}`(部分 provider 支持,提高准确率)
@@ -336,11 +502,16 @@ async def call_chat_json(
         "Authorization": f"Bearer {config.api_key}",
         "Content-Type": "application/json",
     }
+    thinking_params = _thinking_params_for_config(
+        config,
+        thinking_mode=thinking_mode,
+        thinking_effort=thinking_effort,
+    )
 
     for attempt in range(max_retries + 1):
         # attempt 0 带 response_format;重试(解析失败 / 超时)降 temperature 并去掉
-        # response_format。参数被模型拒绝(如推理模型锁 temperature、不支持 response_format)
-        # 由 _post_chat_adaptive 在单次调用内自适应摘除,不依赖 attempt 切换。
+        # response_format。参数被模型拒绝(如推理模型锁 temperature、不支持 response_format
+        # 或不支持思考参数)由 _post_chat_adaptive 在单次调用内自适应摘除。
         temperature = 0.2 if attempt == 0 else 0.05
         payload: dict[str, object] = {
             "model": config.model,
@@ -349,6 +520,8 @@ async def call_chat_json(
         }
         if attempt == 0:
             payload["response_format"] = {"type": "json_object"}
+        if thinking_params:
+            payload.update(thinking_params)
 
         t0 = time.monotonic()
         logger.info(
@@ -370,7 +543,9 @@ async def call_chat_json(
             if resp.status_code >= 400:
                 # 参数类 4xx 已由 _post_chat_adaptive 摘参数重试过;到这说明不是参数问题
                 raise ChatProviderError(
-                    f"provider {config.provider_id} returned {resp.status_code}: {resp.text[:200]}"
+                    sanitize_error_message(
+                        f"provider {config.provider_id} returned {resp.status_code}: {resp.text[:200]}"
+                    )
                 )
             data = resp.json()
             content = (
@@ -397,7 +572,9 @@ async def call_chat_json(
                 attempt + 1, elapsed, exc,
             )
             last_exc = ChatProviderError(
-                f"provider {config.provider_id} timed out after {elapsed:.1f}s"
+                sanitize_error_message(
+                    f"provider {config.provider_id} timed out after {elapsed:.1f}s"
+                )
             )
             # timeout 也允许 retry(下一轮去掉 response_format,某些网关吞 json_object 卡死)
             if attempt < max_retries:
@@ -409,7 +586,7 @@ async def call_chat_json(
                 "ai.call_chat_json http error attempt=%d elapsed=%.2fs err=%s",
                 attempt + 1, elapsed, exc,
             )
-            raise ChatProviderError(f"network error: {exc}") from exc
+            raise ChatProviderError(sanitize_error_message(f"network error: {exc}")) from exc
     # 所有重试都解析失败
     raise last_exc or JsonParseFailedError("unknown JSON parse failure")
 
@@ -422,20 +599,30 @@ async def stream_chat_completion(
     config: ChatProviderConfig,
     messages: list[dict[str, str]],
     timeout: float = 30.0,
+    thinking_mode: str | None = None,
+    thinking_effort: str | None = None,
 ) -> AsyncIterator[str]:
     """调 provider /chat/completions stream=true,yield 增量 content。
 
-    OpenAI-compatible API:GLM / OpenAI / DeepSeek / 智谱 / SiliconFlow 都走同一套。
+    标准聊天接口 API:GLM / DeepSeek / 通义千问 / SiliconFlow / Kimi 等国内服务商都走同一套。
     SSE 解析:每行 `data: {...}`,看 choices[0].delta.content。`data: [DONE]` 结束。
 
     出错抛 ChatProviderError(不细分:对前端来说就是「AI 服务出错,请重试 / 检查 key」)。
     """
-    payload = {
+    payload: dict[str, Any] = {
         "model": config.model,
         "messages": messages,
         "stream": True,
         "temperature": 0.3,  # 低 temperature → 答案更稳,文档 QA 不需要创造性
     }
+    thinking_params = _thinking_params_for_config(
+        config,
+        thinking_mode=thinking_mode,
+        thinking_effort=thinking_effort,
+    )
+    if thinking_params:
+        payload.update(thinking_params)
+
     headers = {
         "Authorization": f"Bearer {config.api_key}",
         "Content-Type": "application/json",
@@ -448,7 +635,7 @@ async def stream_chat_completion(
             timeout=timeout,
             verify=get_settings().ai_http_verify_ssl,
         ) as client:
-            # 参数被模型拒绝(如推理模型锁 temperature)→ 摘掉重开一次流。
+            # 参数被模型拒绝(如推理模型锁 temperature 或不接受思考参数)→ 摘掉重开一次流。
             attempt_payload = dict(payload)
             for _ in range(_MAX_PARAM_STRIPS + 1):
                 async with client.stream("POST", url, headers=headers, json=attempt_payload) as resp:
@@ -457,7 +644,9 @@ async def stream_chat_completion(
                         param = _rejected_param(attempt_payload, resp.status_code, body)
                         if param is None:
                             raise ChatProviderError(
-                                f"provider {config.provider_id} returned {resp.status_code}: {body[:200]}"
+                                sanitize_error_message(
+                                    f"provider {config.provider_id} returned {resp.status_code}: {body[:200]}"
+                                )
                             )
                         logger.info(
                             "ai.stream_param_stripped param=%s model=%s status=%d",
@@ -490,7 +679,9 @@ async def stream_chat_completion(
                             yield content
                     return  # 流正常结束
             raise ChatProviderError(
-                f"provider {config.provider_id} stream failed after stripping params"
+                sanitize_error_message(
+                    f"provider {config.provider_id} stream failed after stripping params"
+                )
             )
     except httpx.HTTPError as exc:
-        raise ChatProviderError(f"network error: {exc}") from exc
+        raise ChatProviderError(sanitize_error_message(f"network error: {exc}")) from exc

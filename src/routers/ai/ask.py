@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import AsyncIterator
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
@@ -36,6 +37,7 @@ from ...services.ai import (
     embed_query,
     get_docs_index,
     resolve_chat_provider,
+    sanitize_error_message,
     stream_chat_completion,
 )
 from ...services.ai.docs_refresh import get_docs_refresh_service
@@ -55,6 +57,8 @@ class AskRequest(BaseModel):
 
     query: str = Field(min_length=1, max_length=_MAX_QUERY_CHARS)
     locale: str = Field(default="zh", pattern=r"^(zh|zh-CN|zh-TW|en)$")
+    thinking_mode: Literal["off", "followModel", "on"] | None = None
+    thinking_effort: Literal["low", "high", "max"] | None = None
 
 
 @router.get("/docs-index/status")
@@ -137,8 +141,17 @@ async def ask(
     )
 
     async def stream() -> AsyncIterator[bytes]:
+        stream_kwargs: dict[str, Any] = {}
+        if req.thinking_mode is not None:
+            stream_kwargs["thinking_mode"] = req.thinking_mode
+        if req.thinking_effort is not None:
+            stream_kwargs["thinking_effort"] = req.thinking_effort
         try:
-            async for delta in stream_chat_completion(config=provider_cfg, messages=messages):
+            async for delta in stream_chat_completion(
+                config=provider_cfg,
+                messages=messages,
+                **stream_kwargs,
+            ):
                 yield _sse("chunk", {"text": delta}).encode("utf-8")
             yield _sse("sources", {"items": sources}).encode("utf-8")
             yield _sse("done", {}).encode("utf-8")
@@ -146,7 +159,10 @@ async def ask(
             logger.warning("ai.ask provider error user=%s: %s", current_user.id, exc)
             yield _sse(
                 "error",
-                {"error_code": "AI_PROVIDER_ERROR", "message": str(exc)[:200]},
+                {
+                    "error_code": "AI_PROVIDER_ERROR",
+                    "message": sanitize_error_message(str(exc))[:200],
+                },
             ).encode("utf-8")
 
     return StreamingResponse(

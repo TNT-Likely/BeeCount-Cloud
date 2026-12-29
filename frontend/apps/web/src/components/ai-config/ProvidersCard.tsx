@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { CheckCircle2, CircleDashed, Pencil, Plus, Trash2 } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, CircleDashed, Pencil, Plus, Trash2 } from 'lucide-react'
 
 import {
   Button,
@@ -15,10 +15,24 @@ import {
   type AIProvider,
 } from '@beecount/api-client'
 
-import { applyDeleteFallback, mergeAiConfig } from '../../lib/aiConfigMerge'
+import { useWebConfig } from '../../context/WebConfigContext'
+import {
+  applyDeleteFallback,
+  mergeAiConfig,
+  pruneStaleSceneBindings,
+} from '../../lib/aiConfigMerge'
+import {
+  type AIProviderTemplate,
+  getEffectiveSavedModels,
+  isOnDeviceProvider,
+  isProviderUnavailable,
+  modelSupportsScene,
+} from '../../lib/aiProviderTemplates'
 
 import { ProviderDeleteDialog } from './ProviderDeleteDialog'
 import { ProviderEditDialog } from './ProviderEditDialog'
+import { ProviderLogo } from './ProviderLogo'
+import { ProviderTemplateDialog } from './ProviderTemplateDialog'
 
 interface Props {
   config: Record<string, any> | null | undefined
@@ -28,41 +42,63 @@ interface Props {
 
 export function ProvidersCard({ config, saving, onSave }: Props) {
   const t = useT()
-  const providers: AIProvider[] = Array.isArray(config?.providers) ? config!.providers : []
+  const { aiDomesticOnly } = useWebConfig()
+  // 保留原始列表用于写回(避免误删从移动端同步下来的离线/未知服务商条目)
+  const rawProviders: AIProvider[] = Array.isArray(config?.providers) ? config!.providers : []
+  // Cloud 不展示端侧离线 AI 服务商
+  const visibleProviders = rawProviders.filter((p) => !isOnDeviceProvider(p))
   const binding: AICapabilityBinding =
     typeof config?.binding === 'object' && config?.binding ? config.binding : {}
 
+  const [templateOpen, setTemplateOpen] = useState(false)
+  const [selectedTemplate, setSelectedTemplate] = useState<AIProviderTemplate | null>(null)
   const [editTarget, setEditTarget] = useState<AIProvider | null>(null)
   const [editOpen, setEditOpen] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<AIProvider | null>(null)
 
   const openAdd = () => {
+    setTemplateOpen(true)
+  }
+
+  const handleTemplateSelect = (template: AIProviderTemplate) => {
+    setTemplateOpen(false)
+    setSelectedTemplate(template)
     setEditTarget(null)
     setEditOpen(true)
   }
+
   const openEdit = (p: AIProvider) => {
+    setSelectedTemplate(null)
     setEditTarget(p)
     setEditOpen(true)
   }
+
   const openDelete = (p: AIProvider) => {
     if (p.isBuiltIn) return
     setDeleteTarget(p)
   }
 
   const saveProvider = async (next: AIProvider) => {
-    const existingIdx = providers.findIndex((p) => p.id === next.id)
+    const existingIdx = rawProviders.findIndex((p) => p.id === next.id)
     const nextProviders =
       existingIdx >= 0
-        ? providers.map((p, i) => (i === existingIdx ? next : p))
-        : [...providers, next]
-    await onSave(mergeAiConfig(config, { providers: nextProviders }))
+        ? rawProviders.map((p, i) => (i === existingIdx ? next : p))
+        : [...rawProviders, next]
+    const nextBinding = pruneStaleSceneBindings(
+      nextProviders,
+      binding,
+      next.id,
+      aiDomesticOnly,
+    )
+    await onSave(mergeAiConfig(config, { providers: nextProviders, binding: nextBinding }))
     setEditOpen(false)
     setEditTarget(null)
+    setSelectedTemplate(null)
   }
 
   const confirmDelete = async () => {
     if (!deleteTarget) return
-    const result = applyDeleteFallback(providers, binding, deleteTarget.id)
+    const result = applyDeleteFallback(rawProviders, binding, deleteTarget.id)
     if (!result) {
       setDeleteTarget(null)
       return
@@ -76,7 +112,7 @@ export function ProvidersCard({ config, saving, onSave }: Props) {
       <Card className="bc-panel">
         <CardHeader className="flex flex-row items-center justify-between space-y-0">
           <CardTitle>
-            {t('ai.editor.providers.title')} ({providers.length})
+            {t('ai.editor.providers.title')} ({visibleProviders.length})
           </CardTitle>
           <Button size="sm" variant="outline" onClick={openAdd} disabled={saving}>
             <Plus className="mr-1 h-3.5 w-3.5" />
@@ -84,15 +120,16 @@ export function ProvidersCard({ config, saving, onSave }: Props) {
           </Button>
         </CardHeader>
         <CardContent className="space-y-2">
-          {providers.length === 0 ? (
+          {visibleProviders.length === 0 ? (
             <p className="rounded-md border border-dashed border-border/60 px-4 py-6 text-center text-xs text-muted-foreground">
               {t('ai.editor.providers.empty')}
             </p>
           ) : (
-            providers.map((p) => (
+            visibleProviders.map((p) => (
               <ProviderRow
                 key={p.id}
                 provider={p}
+                domesticOnly={aiDomesticOnly}
                 onEdit={() => openEdit(p)}
                 onDelete={() => openDelete(p)}
                 disabled={saving}
@@ -102,13 +139,20 @@ export function ProvidersCard({ config, saving, onSave }: Props) {
         </CardContent>
       </Card>
 
+      <ProviderTemplateDialog
+        open={templateOpen}
+        onClose={() => setTemplateOpen(false)}
+        onSelect={handleTemplateSelect}
+      />
       <ProviderEditDialog
         open={editOpen}
         initial={editTarget}
+        template={selectedTemplate}
         saving={saving}
         onClose={() => {
           setEditOpen(false)
           setEditTarget(null)
+          setSelectedTemplate(null)
         }}
         onSave={saveProvider}
       />
@@ -126,46 +170,80 @@ export function ProvidersCard({ config, saving, onSave }: Props) {
 
 function ProviderRow({
   provider,
+  domesticOnly,
   onEdit,
   onDelete,
   disabled,
 }: {
   provider: AIProvider
+  domesticOnly: boolean
   onEdit: () => void
   onDelete: () => void
   disabled?: boolean
 }) {
   const t = useT()
+  const unavailable = isProviderUnavailable(provider, domesticOnly)
   const hasKey = (provider.apiKey || '').trim().length > 0
+  const models = getEffectiveSavedModels(provider)
+
   const supportedCaps: string[] = []
-  if ((provider.textModel || '').trim()) supportedCaps.push(t('ai.binding.text') as string)
-  if ((provider.visionModel || '').trim()) supportedCaps.push(t('ai.binding.vision') as string)
-  if ((provider.audioModel || '').trim()) supportedCaps.push(t('ai.binding.speech') as string)
+  if (models.some((m) => modelSupportsScene(m, 'text'))) {
+    supportedCaps.push(t('ai.editor.providers.cap.text') as string)
+  }
+  if (models.some((m) => modelSupportsScene(m, 'vision'))) {
+    supportedCaps.push(t('ai.editor.providers.cap.vision') as string)
+  }
+  if (models.some((m) => modelSupportsScene(m, 'speech'))) {
+    supportedCaps.push(t('ai.editor.providers.cap.speech') as string)
+  }
+
+  const displayName = unavailable
+    ? (t('ai.providers.legacyUnavailableName') as string)
+    : provider.name || '-'
 
   return (
     <div className="flex items-start justify-between gap-3 rounded-lg border border-border/50 bg-card px-4 py-3">
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          {hasKey ? (
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-          ) : (
-            <CircleDashed className="h-3.5 w-3.5 text-muted-foreground" />
-          )}
-          <span className="text-sm font-semibold">{provider.name || '-'}</span>
-          {provider.isBuiltIn ? (
-            <span className="rounded-full border border-border/60 bg-muted px-2 py-0.5 text-[10px] uppercase tracking-wider text-muted-foreground">
-              {t('ai.providers.badge.builtin')}
-            </span>
-          ) : null}
+      <div className="flex min-w-0 flex-1 items-start gap-3">
+        <ProviderLogo
+          provider={provider}
+          unavailable={unavailable}
+          size="md"
+          className="mt-0.5"
+        />
+
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {unavailable ? (
+              <AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
+            ) : hasKey ? (
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+            ) : (
+              <CircleDashed className="h-3.5 w-3.5 text-muted-foreground" />
+            )}
+            <span className="truncate text-sm font-semibold">{displayName}</span>
+            {provider.isBuiltIn ? (
+              <span className="rounded-full border border-border/60 bg-muted px-2 py-0.5 text-[10px] uppercase tracking-wider text-muted-foreground">
+                {t('ai.providers.badge.builtin')}
+              </span>
+            ) : null}
+            {unavailable ? (
+              <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                {t('ai.providers.badge.unavailable')}
+              </span>
+            ) : null}
+          </div>
+          <p className="mt-1 truncate text-[11px] font-mono text-muted-foreground">
+            {hasKey ? maskKey(provider.apiKey) : t('common.unset')}
+            {' · '}
+            {models.length > 0
+              ? `${t('ai.editor.providers.modelCount', { count: models.length })}${
+                  supportedCaps.length > 0 ? ` (${supportedCaps.join(' / ')})` : ''
+                }`
+              : t('ai.editor.providers.noModelsConfigured')}
+          </p>
         </div>
-        <p className="mt-1 truncate text-[11px] font-mono text-muted-foreground">
-          {hasKey ? maskKey(provider.apiKey) : t('common.unset')}
-          {' · '}
-          {supportedCaps.length > 0
-            ? supportedCaps.join(' / ')
-            : t('ai.editor.providers.noModelsConfigured')}
-        </p>
       </div>
+
       <div className="flex shrink-0 items-center gap-1">
         <Button
           size="icon"
@@ -197,11 +275,8 @@ function ProviderRow({
 }
 
 function maskKey(key: string | undefined): string {
-  // 用户决策 1c:跟 mobile 一致默认明文。这里仍做 mask 是因为「列表行」不是
-  // 编辑场景,展示明文长串噪声;真正想看 / 改 key 的去 dialog 里。
   if (!key) return ''
   const s = key.trim()
   if (s.length <= 8) return '•'.repeat(s.length)
   return `${s.slice(0, 4)}•••${s.slice(-4)}`
 }
-

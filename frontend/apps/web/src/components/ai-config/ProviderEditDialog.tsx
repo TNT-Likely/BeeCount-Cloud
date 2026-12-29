@@ -1,5 +1,13 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  Loader2,
+  Play,
+  Plus,
+  Search,
+  Sparkles,
+  X,
+} from 'lucide-react'
 
 import {
   Button,
@@ -13,90 +21,295 @@ import {
   useT,
 } from '@beecount/ui'
 import {
+  ApiError,
+  type AIModelCapability,
+  type AIModelEntry,
   type AIProvider,
+  type AIProviderProtocol,
   BUILTIN_PROVIDER_ID,
-  type TestProviderCapability,
+  type TestProviderErrorCode,
   type TestProviderResult,
   testProvider,
 } from '@beecount/api-client'
 
 import { useAuth } from '../../context/AuthContext'
+import { useWebConfig } from '../../context/WebConfigContext'
+import {
+  type AIProviderTemplate,
+  getEffectiveSavedModels,
+  inferThinkingControl,
+  isModelAllowed,
+  isProviderUnavailable,
+  modelSupportsScene,
+  normalizeBaseUrl,
+  primaryCapabilityForModel,
+  resolveProviderTemplate,
+  sanitizeDiagnosticError,
+  syncLegacyModelsFromSaved,
+} from '../../lib/aiProviderTemplates'
 
-import { ProviderTestButton } from './ProviderTestButton'
+import { ModelDiscoveryDialog } from './ModelDiscoveryDialog'
+import { ProviderLogo } from './ProviderLogo'
+import { formatTestErrorMessage, ProviderTestButton } from './ProviderTestButton'
 
 interface Props {
   open: boolean
   /** null = 添加新 provider;有值 = 编辑现有 */
   initial: AIProvider | null
+  /** 从模板库新建时传入,用于预填默认值 */
+  template?: AIProviderTemplate | null
   saving?: boolean
   onClose: () => void
   onSave: (next: AIProvider) => Promise<void> | void
 }
 
 /**
- * 添加 / 编辑服务商 dialog —— 6 个 input + 每行 model 字段右侧测试按钮 +
- * 底部「一键测试」聚合。
- *
- * 关键约束(§2.0):内置 zhipu_glm 编辑时 `name` 字段 disabled,跟 mobile
- * 行为一致,其它字段都可改。新建场景 isBuiltIn 永远 false,id 用
- * crypto.randomUUID()。
+ * 预设服务商模板默认锁定 Base URL 为官方只读地址（与内置智谱 GLM 一致）；
+ * 自定义服务商及历史上已配置为非官方地址的存量服务商仍保留可编辑。
  */
-export function ProviderEditDialog({ open, initial, saving = false, onClose, onSave }: Props) {
+export function isPresetBaseUrlLocked(
+  initial: AIProvider | null,
+  template: AIProviderTemplate | null,
+): boolean {
+  if (initial?.isBuiltIn === true || initial?.id === BUILTIN_PROVIDER_ID) {
+    return true
+  }
+  const preset = initial ? resolveProviderTemplate(initial) : template
+  if (!preset || preset.isCustom || !preset.baseUrl.trim()) {
+    return false
+  }
+  if (!initial) {
+    return true
+  }
+  const existing = normalizeBaseUrl(initial.baseUrl).toLowerCase()
+  const official = normalizeBaseUrl(preset.baseUrl).toLowerCase()
+  return !existing || existing === official
+}
+
+/**
+ * 添加 / 编辑服务商 dialog —— 支持模板预填、多模型保存、检索模型、单模型/一键测试
+ * 及国内合规拦截提示；旧版 `textModel`/`visionModel`/`audioModel` 字段静默同步保持向后兼容。
+ */
+export function ProviderEditDialog({
+  open,
+  initial,
+  template = null,
+  saving = false,
+  onClose,
+  onSave,
+}: Props) {
   const t = useT()
   const { token } = useAuth()
+  const { aiDomesticOnly } = useWebConfig()
   const isEdit = initial !== null
   const isBuiltIn = initial?.isBuiltIn === true
 
   const [name, setName] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [baseUrl, setBaseUrl] = useState('')
-  const [textModel, setTextModel] = useState('')
-  const [visionModel, setVisionModel] = useState('')
-  const [audioModel, setAudioModel] = useState('')
-  // 测试结果按 capability 缓存,form 改动后清空(测的是旧值,不再有效)
-  const [testResults, setTestResults] = useState<Record<TestProviderCapability, TestProviderResult | null>>({
-    text: null,
-    vision: null,
-    speech: null,
-  })
+  const [templateId, setTemplateId] = useState<string | null | undefined>(undefined)
+  const [protocol, setProtocol] = useState<AIProviderProtocol>('standardChat')
+  const [savedModels, setSavedModels] = useState<AIModelEntry[]>([])
+
+  // 检索模型弹窗 & 快捷手动添加
+  const [discoveryOpen, setDiscoveryOpen] = useState(false)
+  const [manualOpen, setManualOpen] = useState(false)
+  const [manualId, setManualId] = useState('')
+  const [manualText, setManualText] = useState(true)
+  const [manualVision, setManualVision] = useState(false)
+  const [manualSpeech, setManualSpeech] = useState(false)
+  const [manualThinking, setManualThinking] = useState(false)
+  const [manualError, setManualError] = useState<string | null>(null)
+
+  // 按 modelId 缓存测试结果 + 一键测试状态
+  const [modelTestResults, setModelTestResults] = useState<Record<string, TestProviderResult>>({})
   const [runAllStatus, setRunAllStatus] = useState<'idle' | 'running'>('idle')
+  const [runAllRunningId, setRunAllRunningId] = useState<string | null>(null)
+  const runAllSeqRef = useRef(0)
 
   // open 切换时重新初始化 form
   useEffect(() => {
-    if (!open) return
-    setName(initial?.name ?? '')
-    setApiKey(initial?.apiKey ?? '')
-    setBaseUrl(initial?.baseUrl ?? '')
-    setTextModel(initial?.textModel ?? '')
-    setVisionModel(initial?.visionModel ?? '')
-    setAudioModel(initial?.audioModel ?? '')
-    setTestResults({ text: null, vision: null, speech: null })
-    setRunAllStatus('idle')
-  }, [open, initial])
+    runAllSeqRef.current += 1
+    if (!open) {
+      setRunAllStatus('idle')
+      setRunAllRunningId(null)
+      return
+    }
+    if (initial) {
+      setName(initial.name ?? '')
+      setApiKey(initial.apiKey ?? '')
+      setBaseUrl(initial.baseUrl ?? '')
+      setTemplateId(initial.templateId)
+      setProtocol(
+        initial.protocol ??
+          (initial.id === BUILTIN_PROVIDER_ID ? 'zhipu' : 'standardChat'),
+      )
+      setSavedModels(getEffectiveSavedModels(initial))
+    } else if (template) {
+      const clonedModels = template.suggestedModels.map((m) => ({
+        ...m,
+        capabilities: m.capabilities ? [...m.capabilities] : undefined,
+        supportedEfforts: m.supportedEfforts ? [...m.supportedEfforts] : undefined,
+      }))
+      setName(template.isCustom ? '' : template.name)
+      setApiKey('')
+      setBaseUrl(template.baseUrl)
+      setTemplateId(template.id)
+      setProtocol(template.protocol)
+      setSavedModels(clonedModels)
+    } else {
+      setName('')
+      setApiKey('')
+      setBaseUrl('')
+      setTemplateId(undefined)
+      setProtocol('standardChat')
+      setSavedModels([])
+    }
 
-  // 当前 form 拼出来的 provider snapshot —— 测试按钮用,允许"先填再测再存"
+    setDiscoveryOpen(false)
+    setManualOpen(false)
+    setManualId('')
+    setManualText(true)
+    setManualVision(false)
+    setManualSpeech(false)
+    setManualThinking(false)
+    setManualError(null)
+    setModelTestResults({})
+    setRunAllStatus('idle')
+    setRunAllRunningId(null)
+  }, [open, initial, template])
+
+  // 静默维护旧版 textModel / visionModel / audioModel 兼容主模型字段
+  const legacySeed = useMemo(
+    () =>
+      initial ??
+      (template
+        ? {
+            textModel: template.defaultTextModel,
+            visionModel: template.defaultVisionModel,
+            audioModel: template.defaultAudioModel,
+          }
+        : {}),
+    [initial, template],
+  )
+
+  const legacyModels = useMemo(
+    () => syncLegacyModelsFromSaved(legacySeed, savedModels),
+    [legacySeed, savedModels],
+  )
+
+  const isBaseUrlLocked = useMemo(
+    () => isPresetBaseUrlLocked(initial, template),
+    [initial, template],
+  )
+
+  const lockedBaseUrl = useMemo(() => {
+    if (!isBaseUrlLocked) return baseUrl.trim()
+    if (isBuiltIn || initial?.id === BUILTIN_PROVIDER_ID) {
+      return (initial?.baseUrl ?? baseUrl).trim()
+    }
+    const preset = initial ? resolveProviderTemplate(initial) : template
+    return (preset?.baseUrl || baseUrl).trim()
+  }, [isBaseUrlLocked, isBuiltIn, initial, template, baseUrl])
+
+  // 当前 form 拼出来的 provider snapshot —— 供检索模型 / 测试按钮使用
   const draftProvider = useMemo<AIProvider>(
     () => ({
+      ...(initial ?? {}),
       id: initial?.id || 'draft',
       name: name.trim(),
       isBuiltIn,
       apiKey: apiKey.trim(),
-      baseUrl: baseUrl.trim(),
-      textModel: textModel.trim(),
-      visionModel: visionModel.trim(),
-      audioModel: audioModel.trim(),
+      baseUrl: lockedBaseUrl,
+      textModel: legacyModels.textModel ?? '',
+      visionModel: legacyModels.visionModel ?? '',
+      audioModel: legacyModels.audioModel ?? '',
+      ...(templateId ? { templateId } : {}),
+      protocol,
+      savedModels,
       createdAt: initial?.createdAt,
     }),
-    [initial, name, apiKey, baseUrl, textModel, visionModel, audioModel, isBuiltIn],
+    [initial, name, apiKey, lockedBaseUrl, legacyModels, isBuiltIn, templateId, protocol, savedModels],
   )
 
-  // form 改动 → 清测试结果(旧值不再有效)
+  const unavailable = useMemo(
+    () => isProviderUnavailable(draftProvider, aiDomesticOnly),
+    [draftProvider, aiDomesticOnly],
+  )
+
+  const resolvedTemplate = useMemo(
+    () => template ?? resolveProviderTemplate(draftProvider),
+    [template, draftProvider],
+  )
+
+  // 凭证变化 → 清空所有测试结果并中止进行中的批量测试
   useEffect(() => {
-    setTestResults({ text: null, vision: null, speech: null })
-  }, [apiKey, baseUrl, textModel, visionModel, audioModel])
+    runAllSeqRef.current += 1
+    setModelTestResults({})
+    setRunAllRunningId(null)
+    setRunAllStatus('idle')
+  }, [apiKey, baseUrl])
+
+  const applySavedModels = (nextModels: AIModelEntry[]) => {
+    setSavedModels(nextModels)
+    const validIds = new Set(nextModels.map((m) => m.id))
+    setModelTestResults((prev) => {
+      const next: Record<string, TestProviderResult> = {}
+      let changed = false
+      for (const [id, res] of Object.entries(prev)) {
+        if (validIds.has(id)) {
+          next[id] = res
+        } else {
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }
+
+  const handleRemoveSavedModel = (modelId: string) => {
+    const nextModels = savedModels.filter((m) => m.id !== modelId)
+    applySavedModels(nextModels)
+  }
+
+  const handleAddManualModel = () => {
+    const id = manualId.trim()
+    if (!id) return
+    if (!isModelAllowed(id, undefined, aiDomesticOnly)) {
+      setManualError(t('ai.editor.providers.savedModels.disallowedError') as string)
+      return
+    }
+    if (savedModels.some((m) => m.id === id)) {
+      setManualError(t('ai.editor.providers.savedModels.duplicateError') as string)
+      return
+    }
+    const caps: AIModelCapability[] = []
+    if (manualText) caps.push('text', 'chatTools')
+    if (manualVision) caps.push('vision')
+    if (manualSpeech) caps.push('speech')
+    if (caps.length === 0) caps.push('text', 'chatTools')
+    if (manualThinking) caps.push('thinking')
+
+    const inferred = inferThinkingControl(draftProvider, id)
+    const entry: AIModelEntry = {
+      id,
+      displayName: id,
+      capabilities: caps,
+      thinkingControl: manualThinking
+        ? inferred.control === 'fixedOn'
+          ? 'fixedOn'
+          : 'toggle'
+        : inferred.control !== 'unsupported'
+          ? inferred.control
+          : 'unsupported',
+    }
+    applySavedModels([...savedModels, entry])
+    setManualId('')
+    setManualError(null)
+  }
 
   const canSave =
-    name.trim().length > 0 && apiKey.trim().length > 0 && baseUrl.trim().length > 0
+    name.trim().length > 0 && apiKey.trim().length > 0 && lockedBaseUrl.length > 0
 
   const handleSave = async () => {
     if (!canSave || saving) return
@@ -105,189 +318,452 @@ export function ProviderEditDialog({ open, initial, saving = false, onClose, onS
       (typeof crypto !== 'undefined' && 'randomUUID' in crypto
         ? crypto.randomUUID()
         : `prov_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`)
+
+    const syncedLegacy = syncLegacyModelsFromSaved(legacySeed, savedModels)
     const next: AIProvider = {
+      ...(initial ?? {}),
       id,
       name: name.trim(),
       isBuiltIn,
       apiKey: apiKey.trim(),
-      baseUrl: baseUrl.trim(),
-      textModel: textModel.trim(),
-      visionModel: visionModel.trim(),
-      audioModel: audioModel.trim(),
+      baseUrl: lockedBaseUrl,
+      textModel: syncedLegacy.textModel ?? '',
+      visionModel: syncedLegacy.visionModel ?? '',
+      audioModel: syncedLegacy.audioModel ?? '',
+      protocol,
       createdAt: initial?.createdAt || new Date().toISOString(),
+    }
+    if (templateId !== undefined) {
+      next.templateId = templateId
+    }
+    if (savedModels.length > 0) {
+      next.savedModels = savedModels
+    } else if ('savedModels' in next) {
+      next.savedModels = []
     }
     await onSave(next)
   }
 
+  const hasCredentials = apiKey.trim().length > 0 && baseUrl.trim().length > 0
+
   const runAll = async () => {
-    setRunAllStatus('running')
-    setTestResults({ text: null, vision: null, speech: null })
-    // 串行:跑完一个再下一个,避免并发触发上游限流
-    const capabilities: TestProviderCapability[] = []
-    if (textModel.trim()) capabilities.push('text')
-    if (visionModel.trim()) capabilities.push('vision')
-    if (audioModel.trim()) capabilities.push('speech')
-    if (capabilities.length === 0) {
-      setRunAllStatus('idle')
+    if (unavailable || !hasCredentials || savedModels.length === 0 || runAllStatus === 'running') {
       return
     }
-    for (const cap of capabilities) {
+    const runSeq = ++runAllSeqRef.current
+    setRunAllStatus('running')
+    setRunAllRunningId(null)
+    setModelTestResults({})
+
+    const modelsToTest = [...savedModels]
+    for (const model of modelsToTest) {
+      if (runAllSeqRef.current !== runSeq) return
+      setRunAllRunningId(model.id)
       try {
-        const r = await testProvider(token, { provider: draftProvider, capability: cap })
-        setTestResults((prev) => ({ ...prev, [cap]: r }))
+        const raw = await testProvider(token, {
+          provider: draftProvider,
+          capability: primaryCapabilityForModel(model),
+          model: model.id,
+        })
+        if (runAllSeqRef.current !== runSeq) return
+        const r: TestProviderResult = {
+          ...raw,
+          error_message: raw.error_message
+            ? sanitizeDiagnosticError(raw.error_message, aiDomesticOnly)
+            : raw.error_message,
+        }
+        setModelTestResults((prev) => ({ ...prev, [model.id]: r }))
         if (r.success === false && r.error_code === 'AI_TEST_RATE_LIMITED') break
       } catch (err) {
+        if (runAllSeqRef.current !== runSeq) return
+        const errorCode: TestProviderErrorCode =
+          err instanceof ApiError && err.status === 429
+            ? 'AI_TEST_RATE_LIMITED'
+            : err instanceof ApiError && err.code === 'AI_TEST_PROVIDER_UNAVAILABLE'
+              ? 'AI_TEST_PROVIDER_UNAVAILABLE'
+              : 'AI_TEST_NETWORK'
         const errResult: TestProviderResult = {
           success: false,
-          error_code: 'AI_TEST_RATE_LIMITED',
-          error_message: err instanceof Error ? err.message : String(err),
+          error_code: errorCode,
+          error_message: sanitizeDiagnosticError(
+            err instanceof Error ? err.message : String(err),
+            aiDomesticOnly,
+          ),
           latency_ms: 0,
           preview: '',
         }
-        setTestResults((prev) => ({ ...prev, [cap]: errResult }))
+        setModelTestResults((prev) => ({ ...prev, [model.id]: errResult }))
         break
       }
     }
-    setRunAllStatus('idle')
+
+    if (runAllSeqRef.current === runSeq) {
+      setRunAllRunningId(null)
+      setRunAllStatus('idle')
+    }
   }
 
-  // 聚合 summary
-  const runAllSummary = (() => {
-    const tested = (
-      ['text', 'vision', 'speech'] as TestProviderCapability[]
-    ).filter((c) => testResults[c] !== null)
-    if (tested.length === 0) return null
-    const passed = tested.filter((c) => testResults[c]?.success).length
-    return { tested: tested.length, passed }
-  })()
+  const runAllSummary = useMemo(() => {
+    const testedModels = savedModels.filter((m) => Boolean(modelTestResults[m.id]))
+    if (testedModels.length === 0) return null
+    const passed = testedModels.filter((m) => modelTestResults[m.id]?.success).length
+    return { tested: testedModels.length, passed }
+  }, [savedModels, modelTestResults])
 
   return (
-    <Dialog open={open} onOpenChange={(v) => !v && !saving && onClose()}>
-      <DialogContent className="max-w-md gap-0 p-0">
-        <DialogHeader className="border-b border-border/60 px-6 py-4">
-          <DialogTitle className="text-base">
-            {isEdit ? t('ai.editor.providers.edit') : t('ai.editor.providers.add')}
-          </DialogTitle>
-        </DialogHeader>
+    <>
+      <Dialog open={open} onOpenChange={(v) => !v && !saving && onClose()}>
+        <DialogContent className="flex max-h-[88vh] max-w-lg flex-col gap-0 p-0">
+          <DialogHeader className="border-b border-border/60 px-6 py-4">
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <ProviderLogo
+                template={resolvedTemplate}
+                provider={draftProvider}
+                unavailable={unavailable}
+                size="sm"
+              />
+              <span>
+                {isEdit ? t('ai.editor.providers.edit') : t('ai.editor.providers.add')}
+              </span>
+            </DialogTitle>
+          </DialogHeader>
 
-        <div className="space-y-3 px-6 py-5">
-          <Field label={t('ai.editor.providers.field.name')} required>
-            <Input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              disabled={saving || isBuiltIn}
-              maxLength={50}
-              placeholder={isBuiltIn ? '智谱GLM' : 'My Provider'}
-            />
-            {isBuiltIn ? (
-              <p className="mt-1 text-[10px] text-muted-foreground">
-                {t('ai.editor.providers.builtin.locked')}
-              </p>
+          <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+            {unavailable ? (
+              <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-700 dark:text-amber-300">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{t('ai.editor.providers.unavailableNotice')}</span>
+              </div>
             ) : null}
-          </Field>
 
-          <Field label={t('ai.providers.field.apiKey')} required>
-            <Input
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              disabled={saving}
-              placeholder="sk-…"
-              autoComplete="off"
-              spellCheck={false}
-              className="font-mono text-xs"
-            />
-          </Field>
+            <div className="space-y-3">
+              <Field label={t('ai.editor.providers.field.name')} required>
+                <Input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  disabled={saving || isBuiltIn}
+                  maxLength={50}
+                  placeholder={isBuiltIn ? '智谱GLM' : 'My Provider'}
+                />
+                {isBuiltIn ? (
+                  <p className="mt-1 text-[10px] text-muted-foreground">
+                    {t('ai.editor.providers.builtin.locked')}
+                  </p>
+                ) : null}
+              </Field>
 
-          <Field label={t('ai.providers.field.baseUrl')} required>
-            <Input
-              value={baseUrl}
-              onChange={(e) => setBaseUrl(e.target.value)}
-              disabled={saving || initial?.id === BUILTIN_PROVIDER_ID}
-              placeholder="https://api.example.com/v1"
-              className="font-mono text-xs"
-            />
-          </Field>
+              <Field label={t('ai.providers.field.apiKey')} required>
+                <Input
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  disabled={saving}
+                  placeholder="sk-…"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="font-mono text-xs"
+                />
+              </Field>
 
-          {/* model 行 —— 每行右侧 ProviderTestButton */}
-          <ModelFieldWithTest
-            label={t('ai.providers.field.textModel')}
-            value={textModel}
-            onChange={setTextModel}
-            disabled={saving}
-            provider={draftProvider}
-            capability="text"
-            externalResult={testResults.text}
-            externalStatus={resolveStatus(testResults.text, runAllStatus === 'running' && !!textModel.trim() && testResults.text === null)}
-            onResult={(cap, r) => setTestResults((prev) => ({ ...prev, [cap]: r }))}
-          />
-          <ModelFieldWithTest
-            label={t('ai.providers.field.visionModel')}
-            value={visionModel}
-            onChange={setVisionModel}
-            disabled={saving}
-            provider={draftProvider}
-            capability="vision"
-            externalResult={testResults.vision}
-            externalStatus={resolveStatus(testResults.vision, runAllStatus === 'running' && !!visionModel.trim() && testResults.vision === null)}
-            onResult={(cap, r) => setTestResults((prev) => ({ ...prev, [cap]: r }))}
-          />
-          <ModelFieldWithTest
-            label={t('ai.providers.field.audioModel')}
-            value={audioModel}
-            onChange={setAudioModel}
-            disabled={saving}
-            provider={draftProvider}
-            capability="speech"
-            externalResult={testResults.speech}
-            externalStatus={resolveStatus(testResults.speech, runAllStatus === 'running' && !!audioModel.trim() && testResults.speech === null)}
-            onResult={(cap, r) => setTestResults((prev) => ({ ...prev, [cap]: r }))}
-          />
+              <Field label={t('ai.providers.field.baseUrl')} required>
+                <Input
+                  value={lockedBaseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  disabled={saving || isBaseUrlLocked}
+                  placeholder="https://api.example.com/v1"
+                  className="font-mono text-xs"
+                />
+              </Field>
+            </div>
 
-          {/* 一键测试 + 聚合 summary */}
-          <div className="flex items-center justify-between rounded-md border border-border/60 bg-muted/20 px-3 py-2">
-            <span className="text-[11px] text-muted-foreground">
-              {runAllSummary
-                ? t('ai.editor.test.runAllSummary', {
-                    passed: runAllSummary.passed,
-                    total: runAllSummary.tested,
-                  })
-                : t('ai.editor.test.runAllHint')}
-            </span>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="h-7 text-[11px]"
-              onClick={() => void runAll()}
-              disabled={
-                saving ||
-                runAllStatus === 'running' ||
-                (!textModel.trim() && !visionModel.trim() && !audioModel.trim())
-              }
-            >
-              {runAllStatus === 'running' ? (
-                <>
-                  <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-                  {t('ai.editor.test.running')}
-                </>
+            {/* 已保存模型列表 */}
+            <div className="space-y-2 rounded-lg border border-border/60 bg-muted/10 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-foreground">
+                    {t('ai.editor.providers.savedModels.title')} ({savedModels.length})
+                  </span>
+                  {runAllSummary ? (
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                        runAllSummary.passed === runAllSummary.tested
+                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                          : runAllSummary.passed === 0
+                            ? 'bg-destructive/15 text-destructive'
+                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {t('ai.editor.test.runAllSummary', {
+                        passed: runAllSummary.passed,
+                        total: runAllSummary.tested,
+                      })}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2 text-[11px]"
+                    disabled={saving || unavailable || !hasCredentials || runAllStatus === 'running'}
+                    onClick={() => setDiscoveryOpen(true)}
+                  >
+                    <Search className="mr-1 h-3 w-3" />
+                    {t('ai.editor.providers.savedModels.discover')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-[11px]"
+                    disabled={saving || runAllStatus === 'running'}
+                    onClick={() => {
+                      setManualOpen((v) => !v)
+                      setManualError(null)
+                    }}
+                  >
+                    <Plus className="mr-1 h-3 w-3" />
+                    {t('ai.editor.providers.savedModels.addManual')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2 text-[11px]"
+                    title={t('ai.editor.test.runAllHint') as string}
+                    disabled={
+                      saving ||
+                      unavailable ||
+                      !hasCredentials ||
+                      savedModels.length === 0 ||
+                      runAllStatus === 'running'
+                    }
+                    onClick={() => void runAll()}
+                  >
+                    {runAllStatus === 'running' ? (
+                      <>
+                        <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                        {t('ai.editor.test.running')}
+                      </>
+                    ) : (
+                      <>
+                        <Play className="mr-1 h-3 w-3" />
+                        {t('ai.editor.test.runAll')}
+                      </>
+                    )}
+                  </Button>
+                </div>
+              </div>
+
+              {manualOpen ? (
+                <div className="space-y-2 rounded-md border border-border/60 bg-card p-2.5">
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      value={manualId}
+                      onChange={(e) => {
+                        setManualId(e.target.value)
+                        if (manualError) setManualError(null)
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          handleAddManualModel()
+                        }
+                      }}
+                      placeholder={t('ai.editor.providers.savedModels.manualPlaceholder') as string}
+                      className="h-8 flex-1 font-mono text-xs"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-8 text-xs"
+                      disabled={!manualId.trim()}
+                      onClick={handleAddManualModel}
+                    >
+                      {t('ai.editor.providers.savedModels.add')}
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+                    <label className="inline-flex cursor-pointer items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={manualText}
+                        onChange={(e) => setManualText(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-primary"
+                      />
+                      {t('ai.editor.providers.cap.text')}
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={manualVision}
+                        onChange={(e) => setManualVision(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-primary"
+                      />
+                      {t('ai.editor.providers.cap.vision')}
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={manualSpeech}
+                        onChange={(e) => setManualSpeech(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-primary"
+                      />
+                      {t('ai.editor.providers.cap.speech')}
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={manualThinking}
+                        onChange={(e) => setManualThinking(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-primary"
+                      />
+                      {t('ai.editor.providers.cap.thinking')}
+                    </label>
+                  </div>
+                  {manualError ? (
+                    <p className="text-[11px] text-destructive">{manualError}</p>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {savedModels.length === 0 ? (
+                <p className="rounded-md border border-dashed border-border/60 px-3 py-4 text-center text-[11px] text-muted-foreground">
+                  {t('ai.editor.providers.savedModels.empty')}
+                </p>
               ) : (
-                t('ai.editor.test.runAll')
-              )}
-            </Button>
-          </div>
-        </div>
+                <div className="max-h-[280px] space-y-1.5 overflow-y-auto pr-0.5">
+                  {savedModels.map((model) => {
+                    const {
+                      label: visibleModelLabel,
+                      subId: visibleModelSubId,
+                      disallowed: modelDisallowed,
+                    } = resolveSavedModelDisplay(
+                      model,
+                      t('ai.providers.legacyUnavailableName') as string,
+                      aiDomesticOnly,
+                    )
+                    const thinkingInfo = inferThinkingControl(draftProvider, model.id)
+                    const hasThinking =
+                      Boolean(model.capabilities?.includes('thinking')) ||
+                      thinkingInfo.control === 'toggle' ||
+                      thinkingInfo.control === 'effortLevels' ||
+                      thinkingInfo.control === 'fixedOn'
+                    const testRes = modelTestResults[model.id]
+                    const testFailed = Boolean(testRes && !testRes.success)
 
-        <DialogFooter className="border-t border-border/60 bg-muted/20 px-6 py-3">
-          <Button variant="outline" size="sm" onClick={onClose} disabled={saving}>
-            {t('common.cancel')}
-          </Button>
-          <Button size="sm" onClick={() => void handleSave()} disabled={!canSave || saving}>
-            {saving ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : null}
-            {t('common.save')}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+                    return (
+                      <div
+                        key={model.id}
+                        className="rounded-md border border-border/50 bg-card px-2.5 py-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span className="truncate text-xs font-medium text-foreground">
+                                {visibleModelLabel}
+                              </span>
+                              {modelDisallowed ? (
+                                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                                  {t('ai.providers.badge.unavailable')}
+                                </span>
+                              ) : null}
+                              {modelSupportsScene(model, 'text') ? (
+                                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                  {t('ai.editor.providers.cap.text')}
+                                </span>
+                              ) : null}
+                              {modelSupportsScene(model, 'vision') ? (
+                                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                  {t('ai.editor.providers.cap.vision')}
+                                </span>
+                              ) : null}
+                              {modelSupportsScene(model, 'speech') ? (
+                                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                  {t('ai.editor.providers.cap.speech')}
+                                </span>
+                              ) : null}
+                              {hasThinking ? (
+                                <span className="inline-flex items-center gap-0.5 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] text-primary">
+                                  <Sparkles className="h-2.5 w-2.5" />
+                                  {thinkingInfo.control === 'fixedOn'
+                                    ? t('ai.editor.providers.cap.thinkingFixed')
+                                    : t('ai.editor.providers.cap.thinking')}
+                                </span>
+                              ) : null}
+                            </div>
+                            {visibleModelSubId ? (
+                              <p className="truncate font-mono text-[10px] text-muted-foreground">
+                                {visibleModelSubId}
+                              </p>
+                            ) : null}
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1">
+                            <ProviderTestButton
+                              provider={draftProvider}
+                              capability={primaryCapabilityForModel(model)}
+                              model={model.id}
+                              disabled={saving || unavailable || modelDisallowed || !hasCredentials}
+                              busy={runAllStatus === 'running'}
+                              externalStatus={resolveModelTestStatus(
+                                testRes,
+                                runAllRunningId === model.id,
+                              )}
+                              externalResult={testRes ?? null}
+                              onResult={(_cap, res) =>
+                                setModelTestResults((prev) => ({ ...prev, [model.id]: res }))
+                              }
+                            />
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                              disabled={saving || runAllStatus === 'running'}
+                              onClick={() => handleRemoveSavedModel(model.id)}
+                              aria-label={t('ai.editor.providers.savedModels.remove') as string}
+                              title={t('ai.editor.providers.savedModels.remove') as string}
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </div>
+
+                        {testFailed ? (
+                          <p className="mt-1 break-words text-[11px] text-destructive">
+                            {formatTestErrorMessage(t, testRes, aiDomesticOnly)}
+                          </p>
+                        ) : null}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <DialogFooter className="border-t border-border/60 bg-muted/20 px-6 py-3">
+            <Button variant="outline" size="sm" onClick={onClose} disabled={saving}>
+              {t('common.cancel')}
+            </Button>
+            <Button size="sm" onClick={() => void handleSave()} disabled={!canSave || saving}>
+              {saving ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : null}
+              {t('common.save')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <ModelDiscoveryDialog
+        open={discoveryOpen}
+        provider={draftProvider}
+        selectedModels={savedModels}
+        onClose={() => setDiscoveryOpen(false)}
+        onApply={applySavedModels}
+      />
+    </>
   )
 }
 
@@ -311,84 +787,25 @@ function Field({
   )
 }
 
-function ModelFieldWithTest({
-  label,
-  value,
-  onChange,
-  disabled,
-  provider,
-  capability,
-  externalStatus,
-  externalResult,
-  onResult,
-}: {
-  label: string
-  value: string
-  onChange: (next: string) => void
-  disabled?: boolean
-  provider: AIProvider
-  capability: TestProviderCapability
-  externalStatus?: 'idle' | 'running' | 'success' | 'fail'
-  externalResult?: TestProviderResult | null
-  onResult: (cap: TestProviderCapability, result: TestProviderResult) => void
-}) {
-  const t = useT()
-  // 测试失败时把错误信息(i18n + 上游 message)直接展示在字段下方,不靠 hover
-  const failed = externalResult !== null && externalResult !== undefined && !externalResult.success
-  const errorLine = failed ? formatError(t, externalResult) : ''
-  return (
-    <div className="space-y-1">
-      <Label className="text-[11px]">{label}</Label>
-      <div className="flex items-center gap-2">
-        <Input
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          disabled={disabled}
-          className="flex-1 font-mono text-xs"
-          placeholder="(optional)"
-        />
-        <ProviderTestButton
-          provider={provider}
-          capability={capability}
-          disabled={!value.trim() || !provider.apiKey || !provider.baseUrl}
-          externalStatus={externalStatus}
-          externalResult={externalResult}
-          onResult={onResult}
-        />
-      </div>
-      {failed ? (
-        <p className="break-words text-[11px] text-destructive">{errorLine}</p>
-      ) : null}
-    </div>
-  )
+export function resolveSavedModelDisplay(
+  model: Pick<AIModelEntry, 'id' | 'displayName'>,
+  unavailableLabel: string,
+  domesticOnly = false,
+): { label: string; subId: string | null; disallowed: boolean } {
+  const disallowed = !isModelAllowed(model.id, model.displayName, domesticOnly)
+  if (disallowed) {
+    return { label: unavailableLabel, subId: null, disallowed: true }
+  }
+  const label = model.displayName || model.id
+  const subId = model.displayName && model.displayName !== model.id ? model.id : null
+  return { label, subId, disallowed: false }
 }
 
-function formatError(
-  t: ReturnType<typeof useT>,
-  result: TestProviderResult | null | undefined,
-): string {
-  if (!result) return ''
-  const code = result.error_code
-  let localized = ''
-  if (code) {
-    const key = `ai.editor.test.error.${code}`
-    const v = t(key)
-    if (v !== key) localized = v as string
-  }
-  const detail = (result.error_message || '').trim()
-  // 优先显示 i18n 文案;detail 拼在后面给排查用(限长避免炸 UI)
-  if (localized && detail) {
-    return `${localized} — ${detail.slice(0, 200)}`
-  }
-  return localized || detail.slice(0, 200) || (t('ai.editor.test.error.AI_TEST_UNKNOWN') as string)
-}
-
-function resolveStatus(
-  result: TestProviderResult | null,
+function resolveModelTestStatus(
+  result: TestProviderResult | undefined,
   isRunningExternal: boolean,
-): 'idle' | 'running' | 'success' | 'fail' | undefined {
+): 'idle' | 'running' | 'success' | 'fail' {
   if (isRunningExternal) return 'running'
-  if (result === null) return undefined
+  if (!result) return 'idle'
   return result.success ? 'success' : 'fail'
 }
-

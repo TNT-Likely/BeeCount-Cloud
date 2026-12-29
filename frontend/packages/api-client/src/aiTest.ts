@@ -9,9 +9,9 @@
  * 抛 ApiError,这种情况调用方需要 catch 并显示 RATE_LIMITED toast。
  */
 import { authedPost } from './http'
-import type { AIProvider } from './types'
+import type { AIModelEntry, AIProvider, AIProviderProtocol } from './types'
 
-export type TestProviderCapability = 'text' | 'vision' | 'speech'
+export type TestProviderCapability = 'chat' | 'text' | 'vision' | 'speech'
 
 export type TestProviderErrorCode =
   | 'AI_TEST_AUTH'
@@ -20,6 +20,7 @@ export type TestProviderErrorCode =
   | 'AI_TEST_NETWORK'
   | 'AI_TEST_RATE_LIMITED'
   | 'AI_TEST_MISSING_FIELDS'
+  | 'AI_TEST_PROVIDER_UNAVAILABLE'
   | 'AI_TEST_UNKNOWN'
 
 export type TestProviderResult = {
@@ -36,10 +37,51 @@ export async function testProvider(
     /** 完整 provider 配置 — 不依赖 server 已存的版本,允许 dialog 里"先测再存"。 */
     provider: AIProvider
     capability: TestProviderCapability
+    model?: string
   }
 ): Promise<TestProviderResult> {
   return authedPost<TestProviderResult>('/ai/test-provider', token, {
     provider: options.provider,
     capability: options.capability,
+    ...(options.model !== undefined && options.model.trim() !== '' ? { model: options.model } : {}),
+  })
+}
+
+export type DiscoverModelsErrorCode =
+  | 'AI_DISCOVER_MISSING_FIELDS'
+  | 'AI_DISCOVER_PROVIDER_UNAVAILABLE'
+  | 'AI_DISCOVER_AUTH'
+  | 'AI_DISCOVER_QUOTA'
+  | 'AI_DISCOVER_UNSUPPORTED'
+  | 'AI_DISCOVER_TIMEOUT'
+  | 'AI_DISCOVER_NETWORK'
+  | 'AI_DISCOVER_RATE_LIMITED'
+  | 'AI_DISCOVER_UNKNOWN'
+
+export type DiscoverModelsResult = {
+  success: boolean
+  models: AIModelEntry[]
+  error_code?: DiscoverModelsErrorCode | null
+  error_message?: string | null
+  latency_ms: number
+  list_supported: boolean
+}
+
+export async function discoverProviderModels(
+  token: string,
+  options: {
+    baseUrl: string
+    apiKey: string
+    templateId?: string | null
+    protocol?: AIProviderProtocol
+    providerId?: string
+  }
+): Promise<DiscoverModelsResult> {
+  return authedPost<DiscoverModelsResult>('/ai/discover-models', token, {
+    baseUrl: options.baseUrl,
+    apiKey: options.apiKey,
+    ...(options.templateId !== undefined ? { templateId: options.templateId } : {}),
+    ...(options.protocol !== undefined ? { protocol: options.protocol } : {}),
+    ...(options.providerId !== undefined ? { providerId: options.providerId } : {}),
   })
 }

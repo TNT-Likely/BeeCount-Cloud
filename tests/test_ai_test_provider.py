@@ -19,6 +19,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from src.config import get_settings
 from src.database import Base, get_db
 from src.main import app
 
@@ -172,7 +173,7 @@ def test_speech_capability_happy_path():
                     "provider": {
                         "apiKey": "sk-xx",
                         "baseUrl": "https://example.com/v1",
-                        "audioModel": "whisper-1",
+                        "audioModel": "FunAudioLLM/SenseVoiceSmall",
                     },
                     "capability": "speech",
                 },
@@ -386,5 +387,408 @@ def test_vision_capability_with_empty_model_returns_missing_fields():
         body = r.json()
         assert body["success"] is False
         assert body["error_code"] == "AI_TEST_MISSING_FIELDS"
+    finally:
+        app.dependency_overrides.clear()
+
+
+# ──────────────────── 统一 AI Hub 扩展测试 ────────────────────
+
+
+def test_explicit_model_override_and_chat_capability():
+    """指定 req.model 与 capability=chat 时精确测试该模型，且可切换思考模型默认带关思考参数。"""
+    sent_payloads: list[dict] = []
+
+    async def fake_post(self, url, headers=None, json=None, **_):
+        sent_payloads.append(dict(json or {}))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "pong"}}]},
+        )
+
+    client = _make_client()
+    try:
+        token = _register_and_login(client, "tp-chat-override@test.com")
+        with patch("httpx.AsyncClient.post", fake_post):
+            r = client.post(
+                "/api/v1/ai/test-provider",
+                json={
+                    "provider": {
+                        "id": "aliyun_bailian",
+                        "templateId": "aliyun_bailian",
+                        "apiKey": "sk-x",
+                        "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                        "textModel": "qwen-turbo",
+                    },
+                    "capability": "chat",
+                    "model": "qwen-plus",
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["success"] is True
+        assert body["preview"] == "pong"
+        assert len(sent_payloads) == 1
+        assert sent_payloads[0]["model"] == "qwen-plus"
+        assert sent_payloads[0]["enable_thinking"] is False
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_reasoning_content_preview_fallback():
+    """纯推理模型 content 为空但返回 reasoning_content 时，preview 兜底展示推理片段。"""
+    async def fake_post(self, url, headers=None, json=None, **_):
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": "",
+                            "reasoning_content": "先思考一下用户打招呼的意图",
+                        }
+                    }
+                ]
+            },
+        )
+
+    client = _make_client()
+    try:
+        token = _register_and_login(client, "tp-reasoning@test.com")
+        with patch("httpx.AsyncClient.post", fake_post):
+            r = client.post(
+                "/api/v1/ai/test-provider",
+                json={
+                    "provider": {
+                        "id": "deepseek",
+                        "templateId": "deepseek",
+                        "apiKey": "sk-x",
+                        "baseUrl": "https://api.deepseek.com",
+                        "textModel": "deepseek-reasoner",
+                    },
+                    "capability": "chat",
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["success"] is True
+        assert "思考" in body["preview"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_international_providers_allowed_and_reasoning_effort_adaptive():
+    """默认 AI_DOMESTIC_ONLY=False 下放行国际服务商；reasoning_effort=none 被拒时自适应剥离重试。"""
+    assert get_settings().ai_domestic_only is False
+    sent_payloads: list[dict] = []
+
+    async def fake_post(self, url, headers=None, json=None, **_):
+        sent_payloads.append(dict(json or {}))
+        if json and json.get("reasoning_effort") == "none":
+            return httpx.Response(
+                400,
+                text='{"error":{"message":"Invalid value: none","param":"reasoning_effort"}}',
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "hello from openai"}}]},
+        )
+
+    client = _make_client()
+    try:
+        token = _register_and_login(client, "tp-intl-ok@test.com")
+        with patch("httpx.AsyncClient.post", fake_post):
+            r = client.post(
+                "/api/v1/ai/test-provider",
+                json={
+                    "provider": {
+                        "id": "openai",
+                        "templateId": "openai",
+                        "apiKey": "sk-openai",
+                        "baseUrl": "https://api.openai.com/v1",
+                        "textModel": "o4-mini",
+                    },
+                    "capability": "chat",
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["success"] is True
+        assert body["preview"] == "hello from openai"
+        assert len(sent_payloads) == 2
+        assert sent_payloads[0]["reasoning_effort"] == "none"
+        assert "reasoning_effort" not in sent_payloads[1]
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {
+            "provider": {
+                "apiKey": "sk-x",
+                "baseUrl": "https://api.openai.com/v1",
+                "textModel": "deepseek-chat",
+            },
+            "capability": "text",
+        },
+        {
+            "provider": {
+                "apiKey": "sk-x",
+                "baseUrl": "https://api.anthropic.com/v1",
+                "textModel": "claude-sonnet-4-5",
+            },
+            "capability": "text",
+        },
+        {
+            "provider": {
+                "apiKey": "sk-x",
+                "baseUrl": "https://openrouter.ai/api/v1",
+                "textModel": "qwen-plus",
+            },
+            "capability": "chat",
+        },
+        {
+            "provider": {
+                "apiKey": "sk-x",
+                "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+                "textModel": "gemini-2.5-flash",
+            },
+            "capability": "text",
+        },
+        {
+            "provider": {
+                "apiKey": "sk-x",
+                "baseUrl": "https://api.x.ai/v1",
+                "textModel": "grok-3-mini",
+            },
+            "capability": "chat",
+        },
+        {
+            "provider": {
+                "apiKey": "sk-x",
+                "baseUrl": "https://api.groq.com/openai/v1",
+                "textModel": "llama-3.3-70b-versatile",
+            },
+            "capability": "chat",
+        },
+        {
+            "provider": {
+                "apiKey": "sk-x",
+                "baseUrl": "https://example.com/v1",
+                "audioModel": "whisper-1",
+            },
+            "capability": "speech",
+        },
+        {
+            "provider": {
+                "apiKey": "sk-x",
+                "baseUrl": "https://example.com/v1",
+                "textModel": "qwen-plus",
+            },
+            "capability": "chat",
+            "model": "gpt-4o",
+        },
+        {
+            "provider": {
+                "apiKey": "sk-x",
+                "baseUrl": "https://example.com/v1",
+                "textModel": "qwen-plus",
+            },
+            "capability": "chat",
+            "model": "gpt-oss-120b",
+        },
+        {
+            "provider": {
+                "apiKey": "sk-x",
+                "baseUrl": "https://example.com/v1",
+                "textModel": "qwen-plus",
+            },
+            "capability": "chat",
+            "model": "claude-sonnet-4-5",
+        },
+    ],
+)
+def test_domestic_compliance_blocks_without_network_call(monkeypatch, payload):
+    """AI_DOMESTIC_ONLY=true 时前置拦截：不发起任何上游 HTTP 请求且返回 AI_TEST_PROVIDER_UNAVAILABLE。"""
+    monkeypatch.setattr(get_settings(), "ai_domestic_only", True)
+    called = False
+
+    async def fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("network request must not be issued")
+
+    client = _make_client()
+    try:
+        token = _register_and_login(client, "tp-blocked@test.com")
+        with patch("httpx.AsyncClient.post", fail_if_called):
+            r = client.post(
+                "/api/v1/ai/test-provider",
+                json=payload,
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["success"] is False
+        assert body["error_code"] == "AI_TEST_PROVIDER_UNAVAILABLE"
+        assert body["error_message"] == "当前版本暂不支持该服务或模型"
+        assert called is False
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_upstream_error_message_sanitizes_disallowed_brands(monkeypatch):
+    """AI_DOMESTIC_ONLY=true 时上游错误文本若回显受限品牌/域名，响应给前端前必须脱敏清洗。"""
+    import re
+
+    monkeypatch.setattr(get_settings(), "ai_domestic_only", True)
+    excluded_re = re.compile(
+        r"open[\s_.\-]*ai|chat[\s_\-]?gpt|\bgpt-\d|whisper-1|anthropic|claude|"
+        r"openrouter|\bgemini\b|\bgrok\b|groq|generativelanguage\.googleapis\.com",
+        re.IGNORECASE,
+    )
+
+    async def fake_post(self, url, **_):
+        return httpx.Response(
+            401,
+            text='{"error":"Invalid OpenAI/Claude/Grok key for gpt-4o via openrouter and api.openai.com"}',
+        )
+
+    client = _make_client()
+    try:
+        token = _register_and_login(client, "tp-sanitize@test.com")
+        with patch("httpx.AsyncClient.post", fake_post):
+            r = client.post(
+                "/api/v1/ai/test-provider",
+                json={
+                    "provider": {
+                        "apiKey": "sk-bad",
+                        "baseUrl": "https://example.com/v1",
+                        "textModel": "qwen-plus",
+                    },
+                    "capability": "text",
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["success"] is False
+        assert body["error_code"] == "AI_TEST_AUTH"
+        assert not excluded_re.search(body["error_message"] or ""), body["error_message"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "ftp://example.com/v1",
+        "https://example.com/v1?x=1",
+        "https://example.com/v1?",
+        "https://example.com/v1#frag",
+        "https://user:pass@example.com/v1",
+        "http://169.254.169.254/latest/meta-data",
+        "http://100.100.100.200/latest/meta-data",
+        "http://[fd00:ec2::254]/latest/meta-data",
+        "http://[fe80::1]/v1",
+        "http://0.0.0.0:8000/v1",
+        "http://[::]:8000/v1",
+    ],
+)
+def test_provider_blocks_url_injection_and_metadata_ssrf_without_network(bad_url):
+    called = False
+
+    async def fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("network request must not be issued")
+
+    client = _make_client()
+    try:
+        token = _register_and_login(client, "tp-ssrf@test.com")
+        with patch("httpx.AsyncClient.post", fail_if_called):
+            r = client.post(
+                "/api/v1/ai/test-provider",
+                json={
+                    "provider": {
+                        "apiKey": "sk-x",
+                        "baseUrl": bad_url,
+                        "textModel": "qwen-plus",
+                    },
+                    "capability": "text",
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["success"] is False
+        assert body["error_code"] == "AI_TEST_NETWORK"
+        assert called is False
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_provider_blocks_dns_rebinding_to_metadata_and_allows_loopback():
+    called = False
+
+    async def fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("network request must not be issued")
+
+    async def fake_local_post(self, url, **_):
+        assert url == "http://127.0.0.1:11434/v1/chat/completions"
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "hello local"}}]},
+        )
+
+    client = _make_client()
+    try:
+        token = _register_and_login(client, "tp-dns-ssrf@test.com")
+        with (
+            patch(
+                "src.services.ai.presets.socket.getaddrinfo",
+                return_value=[(2, 1, 6, "", ("169.254.169.254", 443))],
+            ),
+            patch("httpx.AsyncClient.post", fail_if_called),
+        ):
+            r_blocked = client.post(
+                "/api/v1/ai/test-provider",
+                json={
+                    "provider": {
+                        "apiKey": "sk-x",
+                        "baseUrl": "https://rebind.example.test/v1",
+                        "textModel": "qwen-plus",
+                    },
+                    "capability": "text",
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert r_blocked.status_code == 200
+        assert r_blocked.json()["success"] is False
+        assert r_blocked.json()["error_code"] == "AI_TEST_NETWORK"
+        assert called is False
+
+        with patch("httpx.AsyncClient.post", fake_local_post):
+            r_local = client.post(
+                "/api/v1/ai/test-provider",
+                json={
+                    "provider": {
+                        "apiKey": "sk-local",
+                        "baseUrl": "http://127.0.0.1:11434/v1",
+                        "textModel": "qwen3:8b",
+                    },
+                    "capability": "text",
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert r_local.status_code == 200
+        assert r_local.json()["success"] is True
+        assert r_local.json()["preview"] == "hello local"
     finally:
         app.dependency_overrides.clear()

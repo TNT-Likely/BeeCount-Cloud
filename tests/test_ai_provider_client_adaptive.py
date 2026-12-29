@@ -87,3 +87,89 @@ def test_call_chat_json_strips_temperature_and_succeeds():
     assert len(calls) == 2                       # 带温度→被拒,不带温度→成功
     assert "temperature" in calls[0]
     assert "temperature" not in calls[1]
+
+
+def test_rejected_param_prefers_longest_key_match():
+    """enable_thinking 与 thinking 同时存在时优先精确命中更长键名，不误摘 thinking。"""
+    payload = {
+        "model": "qwen-plus",
+        "messages": [],
+        "thinking": {"type": "disabled"},
+        "enable_thinking": False,
+        "reasoning_effort": "low",
+    }
+    assert (
+        _rejected_param(payload, 400, '{"error":{"message":"unknown field enable_thinking"}}')
+        == "enable_thinking"
+    )
+    assert (
+        _rejected_param(payload, 400, '{"error":{"message":"invalid reasoning_effort value"}}')
+        == "reasoning_effort"
+    )
+
+
+def test_rejected_param_detects_human_phrased_thinking_rejections():
+    """自然语言形式的 reasoning effort / enable thinking / thinking 拒收都能识别。"""
+    assert (
+        _rejected_param(
+            {"model": "m", "messages": [], "reasoning_effort": "low"},
+            400,
+            '{"error":{"message":"Reasoning effort is not supported for this model"}}',
+        )
+        == "reasoning_effort"
+    )
+    assert (
+        _rejected_param(
+            {"model": "m", "messages": [], "enable_thinking": False},
+            422,
+            '{"error":{"message":"Enable thinking toggle is unsupported"}}',
+        )
+        == "enable_thinking"
+    )
+    assert (
+        _rejected_param(
+            {"model": "m", "messages": [], "thinking": {"type": "disabled"}},
+            400,
+            '{"error":{"message":"This model does not support reasoning mode"}}',
+        )
+        == "thinking"
+    )
+
+
+def test_call_chat_json_strips_rejected_thinking_params():
+    """上游拒绝 reasoning_effort / enable_thinking 时自适应剥离并成功返回。"""
+    calls: list[dict] = []
+
+    async def fake_post(self, url, headers=None, json=None, **_):
+        calls.append(dict(json or {}))
+        if json and "reasoning_effort" in json:
+            return httpx.Response(400, text='{"error":{"message":"reasoning_effort unsupported"}}')
+        if json and "enable_thinking" in json:
+            return httpx.Response(400, text='{"error":{"message":"enable_thinking unsupported"}}')
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": '{"tx_drafts": []}'}}]}
+        )
+
+    cfg = ChatProviderConfig(
+        provider_id="custom_1",
+        base_url="https://custom.example.cn/v1",
+        api_key="sk-x",
+        model="custom-model",
+        thinking_wire_style="enableThinkingBool",
+        thinking_control="effortLevels",
+        supported_efforts=("low", "high"),
+        thinking_mode="on",
+        thinking_effort="low",
+    )
+    with patch("httpx.AsyncClient.post", fake_post):
+        result = asyncio.run(
+            call_chat_json(config=cfg, messages=[{"role": "user", "content": "hi"}])
+        )
+
+    assert result == {"tx_drafts": []}
+    assert len(calls) == 3
+    assert calls[0]["enable_thinking"] is True
+    assert calls[0]["reasoning_effort"] == "low"
+    assert "reasoning_effort" not in calls[1]
+    assert "enable_thinking" in calls[1]
+    assert "enable_thinking" not in calls[2]
