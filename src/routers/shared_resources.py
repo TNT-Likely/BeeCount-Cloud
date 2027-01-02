@@ -70,6 +70,7 @@ class SharedAccountItem(BaseModel):
 
 
 class SharedTagItem(BaseModel):
+    sort_order: int = 0
     sync_id: str
     name: str | None
     color: str | None
@@ -159,7 +160,7 @@ def get_shared_resources(
             for a in accts
         ],
         tags=[
-            SharedTagItem(sync_id=t.sync_id, name=t.name, color=t.color)
+            SharedTagItem(sync_id=t.sync_id, name=t.name, color=t.color, sort_order=t.sort_order)
             for t in tgs
         ],
     )

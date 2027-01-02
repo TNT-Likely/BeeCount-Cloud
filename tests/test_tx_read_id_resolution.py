@@ -199,11 +199,18 @@ def test_legacy_tx_without_ids_falls_back_to_name():
                     "happenedAt": _iso(),
                     "accountName": "现金",
                     "categoryName": "餐饮", "categoryKind": "expense",
-                    "tags": "午餐,外卖",
+
                 },
             },
         ])
 
+        # Seed historical projection data directly. New pushes reject invalid
+        # references, but pre-upgrade rows still need a readable fallback.
+        from src.models import ReadTxProjection
+        for db in app.dependency_overrides[get_db]():
+            tx = db.query(ReadTxProjection).filter_by(sync_id=tx_sync_id).one()
+            tx.tags_csv = "午餐,外卖"
+            db.commit()
         r = client.get("/api/v1/read/workspace/transactions", headers=web_hdr)
         tx = r.json()["items"][0]
         assert tx["account_name"] == "现金"
@@ -231,12 +238,19 @@ def test_tag_id_not_found_falls_back_to_stored_names():
                 "payload": {
                     "syncId": tx_sync_id, "type": "expense", "amount": 1,
                     "happenedAt": _iso(),
-                    "tags": "历史标签",
-                    "tagIds": ["tag-nonexistent"],
+
                 },
             },
         ])
 
+        # Seed historical projection data directly. New pushes reject invalid
+        # references, but pre-upgrade rows still need a readable fallback.
+        from src.models import ReadTxProjection
+        for db in app.dependency_overrides[get_db]():
+            tx = db.query(ReadTxProjection).filter_by(sync_id=tx_sync_id).one()
+            tx.tags_csv = "历史标签"
+            tx.tag_sync_ids_json = '["tag-nonexistent"]'
+            db.commit()
         r = client.get("/api/v1/read/workspace/transactions", headers=web_hdr)
         tx = r.json()["items"][0]
         assert tx["tags_list"] == ["历史标签"], f"got {tx['tags_list']}"

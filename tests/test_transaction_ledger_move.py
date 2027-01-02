@@ -125,6 +125,7 @@ def test_move_idempotent_sync_and_preserves_shared_original(harness):
         "tagIds": ["global-tag"],
         "attachments": [{"cloudFileId": file_id, "fileName": "receipt.png", "sortOrder": 2}],
     }
+    push(client,headers,SOURCE,"tag","global-tag",{"name":"Trip"})
     for tx_id in ("move-one", "move-two", "keep-one"):
         push(client, headers, SOURCE, "transaction", tx_id, {"syncId": tx_id, **payload})
     plan = prepare(client, headers, "move-one", "move-two")

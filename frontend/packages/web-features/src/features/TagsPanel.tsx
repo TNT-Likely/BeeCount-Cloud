@@ -27,6 +27,10 @@ type TagsPanelProps = {
   rows: ReadTag[]
   canManage: boolean
   showCreatorColumn?: boolean
+  onPin?: (row: ReadTag) => void
+  onMerge?: (row: ReadTag) => void
+  onOrder?: (ids: string[]) => void
+  onClean?: (rows: ReadTag[]) => void
   /** 按 tag.id 查询的统计（交易数/支出/收入），未传则不展开详情。 */
   statsById?: Record<string, { count: number; expense: number; income: number }>
   onFormChange: (next: TagForm) => void
@@ -62,6 +66,7 @@ export function TagsPanel({
   onReset,
   onEdit,
   onDelete,
+  onPin, onMerge, onOrder, onClean,
   onClickTag
 }: TagsPanelProps) {
   const t = useT()
@@ -69,7 +74,26 @@ export function TagsPanel({
   const [duplicateError, setDuplicateError] = useState<string | null>(null)
   // #450 同款:保存请求返回前的连点会重复创建 —— 单飞守卫 + 按钮禁用。
   const { saving, guard } = useSingleFlight()
-  const hasStats = Boolean(statsById)
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState('all')
+  const [sort, setSort] = useState('custom')
+  const count = (tag: ReadTag) => statsById?.[tag.id]?.count ?? 0
+  const unused = (tag: ReadTag) => !count(tag) && !tag.rule_count
+  const visible = rows.filter(row => row.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()) &&
+    (filter === 'all' || (filter === 'pinned' && row.pinned) || (filter === 'rules' && row.rule_count) ||
+      (filter === 'unused' && unused(row))))
+    .sort((a,b) => {
+      if (sort === 'name') return a.name.localeCompare(b.name)
+      if (sort === 'count') return count(b) - count(a)
+      if (sort === 'recent') return (b.last_used ?? '').localeCompare(a.last_used ?? '')
+      return Number(!!b.pinned) - Number(!!a.pinned) || (a.sort_order ?? 0) - (b.sort_order ?? 0)
+    })
+  const ordered = filter === 'all' && !query && sort === 'custom'
+  const move = (index: number, by: number) => {
+    const ids = visible.map(row => row.id)
+    ids.splice(index + by, 0, ...ids.splice(index,1))
+    onOrder?.(ids)
+  }
   const fmt = (v: number) =>
     v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
@@ -119,14 +143,21 @@ export function TagsPanel({
 
   return (
     <>
-      {/* 顶部操作条:右上角"新建标签"。即使 rows 为空也保留(EmptyState 那边
-          也会再放一个 CTA 按钮,两处都点都能创建)。 */}
-      {onCreate && canManage ? (
-        <div className="mb-4 flex justify-end">
-          <Button onClick={startCreate}>{t('tags.button.create')}</Button>
-        </div>
-      ) : null}
-
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <Input className="min-w-32 flex-1" type="search" aria-label={t('tags.search')}
+          placeholder={t('tags.search')} value={query} onChange={event => setQuery(event.target.value)} />
+        <select className="h-10 rounded-lg border bg-background px-3" aria-label={t('tags.filter')} value={filter}
+          onChange={event => setFilter(event.target.value)}>
+          {['all','pinned','rules','unused'].map(key => <option key={key} value={key}>{t(`tags.${key}`)}</option>)}
+        </select>
+        <select className="h-10 rounded-lg border bg-background px-3" aria-label={t('tags.sort')} value={sort}
+          onChange={event => setSort(event.target.value)}>
+          {['custom','count','recent','name'].map(key => <option key={key} value={key}>{t(`tags.${key}`)}</option>)}
+        </select>
+        {canManage && onClean && <Button variant="outline" disabled={!visible.some(unused)}
+          onClick={() => onClean(visible.filter(unused))}>{t('tags.clean')}</Button>}
+        {onCreate && canManage && <Button onClick={startCreate}>{t('tags.button.create')}</Button>}
+      </div>
       {rows.length === 0 ? (
         <EmptyState
           icon={
@@ -146,103 +177,40 @@ export function TagsPanel({
           }
         />
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {rows.map((row) => {
+        <div className="divide-y rounded-2xl border bg-card">
+          {!visible.length && <p className="p-5 text-center text-muted-foreground">{t('tags.noResult')}</p>}
+          {visible.map((row,index) => {
             const stats = statsById?.[row.id]
-            const color = row.color || '#94a3b8'
             return (
-              <div
-                key={row.id}
-                className={`group relative overflow-hidden rounded-2xl border border-border/50 bg-card/80 p-5 backdrop-blur-sm transition-all hover:-translate-y-0.5 hover:border-border hover:shadow-lg ${
-                  onClickTag ? 'cursor-pointer' : ''
-                }`}
-                onClick={() => onClickTag?.(row)}
-              >
-                {/* 磨砂色斑 + tag 颜色的渐变底，整张卡有"主题色"感。dark 模式下
-                    opacity 稍微拉一点避免过暗。 */}
-                <div
-                  className="pointer-events-none absolute -right-16 -top-16 h-40 w-40 rounded-full blur-3xl"
-                  style={{ background: color, opacity: 0.18 }}
-                  aria-hidden
-                />
-                <div
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-20 opacity-40"
-                  style={{
-                    background: `linear-gradient(to top, ${color}14, transparent)`
-                  }}
-                  aria-hidden
-                />
-                <div className="relative space-y-4">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      {/* 左侧"#"徽章用 tag 颜色填充，像社交软件 hashtag 风格 */}
-                      <span
-                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-base font-bold text-white shadow-sm"
-                        style={{ background: color }}
-                      >
-                        #
-                      </span>
-                      <span className="truncate text-base font-semibold">{row.name}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5 opacity-0 transition-opacity group-hover:opacity-100">
-                      <button
-                        className="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-primary/15 hover:text-primary"
-                        disabled={!canManage}
-                        type="button"
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          startEdit(row)
-                        }}
-                      >
-                        {t('common.edit')}
-                      </button>
-                      {onDelete ? (
-                        <button
-                          className="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                          disabled={!canManage}
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            onDelete(row)
-                          }}
-                        >
-                          {t('common.delete')}
-                        </button>
-                      ) : null}
-                    </div>
+              <div key={row.id} className="flex items-center gap-2 px-3 py-2">
+                {onPin && <button className="p-2 text-lg text-amber-500" aria-pressed={!!row.pinned}
+                  aria-label={t('tags.pinned') + ' ' + row.name} onClick={() => onPin(row)}>{row.pinned ? '★' : '☆'}</button>}
+                <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => onClickTag?.(row)}>
+                  <span className="h-3 w-3 shrink-0 rounded-full" style={{background: row.color || '#94a3b8'}} />
+                  <span className="min-w-0">
+                    <span className="block truncate font-medium">{row.name}</span>
+                    <span className="block text-xs text-muted-foreground">
+                      {count(row)} {t('tags.count.unit')} · {t('tags.rules')} {row.rule_count ?? 0}
+                      {showCreatorColumn && (row.created_by_email || row.created_by_user_id)}
+                    </span>
+                  </span>
+                </button>
+                {stats && <div className="hidden gap-6 pr-4 text-right text-sm tabular-nums md:flex">
+                  <span className="w-32 text-expense">− {fmt(stats.expense)}</span>
+                  <span className="w-32 text-income">+ {fmt(stats.income)}</span>
+                </div>}
+                {canManage && <details className="relative">
+                  <summary className="cursor-pointer list-none rounded-lg p-3 hover:bg-muted" aria-label={t('tags.more') + ' ' + row.name}>•••</summary>
+                  <div className="absolute right-0 z-20 grid min-w-36 gap-1 rounded-xl border bg-popover p-2 shadow-lg"
+                    onClick={event => event.currentTarget.parentElement?.removeAttribute('open')}>
+                    <Button variant="ghost" onClick={() => startEdit(row)}>{t('common.edit')}</Button>
+                    {onMerge && rows.length>1 && <Button variant="ghost" onClick={() => onMerge(row)}>{t('tags.merge')}</Button>}
+                    {ordered && onOrder && [-1,1].map(by => <Button key={by} variant="ghost"
+                      disabled={!visible[index+by] || !!visible[index+by].pinned!==!!row.pinned}
+                      onClick={() => move(index,by)}>{t(by===1?'tags.down':'tags.up')}</Button>)}
+                    {onDelete && <Button variant="ghost" className="text-destructive" onClick={() => onDelete(row)}>{t('common.delete')}</Button>}
                   </div>
-                  {hasStats ? (
-                    <div className="space-y-2">
-                      {/* 主统计：笔数放最显眼位 */}
-                      <div className="flex items-baseline gap-1.5">
-                        <span className="font-mono text-2xl font-bold tabular-nums">
-                          {stats?.count ?? 0}
-                        </span>
-                        <span className="text-[11px] text-muted-foreground">{t('tags.count.unit')}</span>
-                      </div>
-                      {/* 次要统计：支出/收入左右排 */}
-                      <div className="flex items-center justify-between gap-3 rounded-lg border border-border/40 bg-background/40 px-3 py-2 text-xs">
-                        <div className="flex items-center gap-1.5 text-expense">
-                          <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
-                          <span className="font-mono font-semibold">
-                            {stats ? fmt(stats.expense) : '0.00'}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5 text-income">
-                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                          <span className="font-mono font-semibold">
-                            {stats ? fmt(stats.income) : '0.00'}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  ) : null}
-                  {showCreatorColumn ? (
-                    <div className="truncate text-[11px] text-muted-foreground">
-                      {row.created_by_email || row.created_by_user_id || '-'}
-                    </div>
-                  ) : null}
-                </div>
+                </details>}
               </div>
             )
           })}

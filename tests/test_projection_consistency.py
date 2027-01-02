@@ -165,7 +165,18 @@ def test_optional_transaction_fields_preserve_omissions_and_propagate_explicit_c
         web_headers = {"Authorization": f"Bearer {web_login.json()['access_token']}"}
         start = datetime.now(timezone.utc)
 
+        # Tag IDs now require an owner dictionary, and destructive changes
+        # must identify the base set. Keep testing omitted nullable fields.
+        labels = ["Original", "Second", "Replacement", "Restored", "Only name"]
+        _push(client, app_headers, "phone", "fields", [
+            {"entity_type": "tag", "entity_sync_id": f"tag-{i}", "action": "upsert",
+             "updated_at": _iso(), "payload": {"name": name}}
+            for i, name in enumerate(labels, 1)
+        ])
+
         def edit(step, **fields):
+            if step and ("tags" in fields or "tagIds" in fields):
+                fields["tagEdit"] = {"op":"replace", "base":values()[2]}
             _push(client, app_headers, "phone", "fields", [{
                 "ledger_id": "fields", "entity_type": "transaction", "entity_sync_id": "bill",
                 "action": "upsert", "updated_at": _iso(start + timedelta(seconds=step)),
@@ -182,9 +193,9 @@ def test_optional_transaction_fields_preserve_omissions_and_propagate_explicit_c
         edit(1, amount=3)
         assert values() == ("original", "Original", ["tag-1"])
         edit(2, tags="Only name")
-        assert values() == ("original", "Only name", [])
+        assert values() == ("original", "Only name", ["tag-5"])
         edit(3, tagIds=["tag-2"])
-        assert values() == ("original", None, ["tag-2"])
+        assert values() == ("original", "Second", ["tag-2"])
         edit(4, note=None, tags=None)
         assert values() == (None, None, [])
         edit(5, note="replaced", tags="Replacement", tagIds=["tag-3"])
@@ -460,7 +471,17 @@ def test_mobile_tag_delete_removes_only_its_references_across_owner_ledgers():
             event(None, "tag", "retire", {"name": "Travel"}),
             tx("private", "other-transaction", "Travel", ["retire"]),
         ])
-        _push(client, headers, "tags", "first", [event(None, "tag", "retire", {}, "delete")])
+        blocked = client.post("/api/v1/sync/push", headers=headers, json={
+            "device_id": "tags", "return_results": True,
+            "changes": [event(None, "tag", "retire", {}, "delete")]})
+        assert blocked.json()["results"][0]["reason"] == "tag_linked"
+        command = {"action":"delete", "ids":["retire"]}
+        path = "/api/v1/tags/workflow"
+        preview = client.post(path, headers=headers,json=command).json()
+        assert preview["transactions"] == 3
+        assert client.post(path,headers=headers,json={
+            **command,"preview":preview["preview"],"operation_id":"delete-retire"
+        }).json()["committed"]
         seen = {}
         for book in ("first", "second"):
             full = client.get("/api/v1/sync/full", headers=headers, params={"ledger_id": book}).json()
@@ -469,7 +490,7 @@ def test_mobile_tag_delete_removes_only_its_references_across_owner_ledgers():
             for row in content["items"]:
                 seen[row["syncId"]] = (row.get("tags"), row.get("tagIds", []))
         assert seen == {"multiple": ("TravelPlus", ["keep"]), "last": (None, []),
-                        "legacy": ("TravelPlus", []), "unrelated": ("TravelPlus", ["keep"])}
+                        "legacy": ("TravelPlus", ["keep"]), "unrelated": ("TravelPlus", ["keep"])}
         full = client.get("/api/v1/sync/full", headers=other, params={"ledger_id": "private"}).json()
         foreign = json.loads(full["snapshot"]["payload"]["content"])
         assert foreign["items"][0]["tagIds"] == ["retire"] and foreign["tags"][0]["name"] == "Travel"

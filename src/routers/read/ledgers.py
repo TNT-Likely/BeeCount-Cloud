@@ -703,14 +703,14 @@ def list_tags(
     rows = _dedupe_by_sync_id(
         db.scalars(
             select(UserTagProjection)
-            .where(UserTagProjection.user_id == current_user.id)
+            .where(UserTagProjection.user_id == ledger.user_id)
             .order_by(UserTagProjection.sync_id.asc())
         ).all()
     )
     rows.sort(key=lambda r: (r.name or "").lower())
     return [
         ReadTagOut(
-            id=row.sync_id,
+            id=row.sync_id, sort_order=row.sort_order, revision=row.source_change_id,
             name=row.name or "",
             color=row.color,
             last_change_id=source_change_id,

@@ -538,6 +538,17 @@ def _load_idempotent_response(
     return WriteCommitMeta.model_validate(payload)
 
 
+def _web_tags(db, ledger, key, item, payload):
+    from ...tag_integrity import TagConflict, canonicalize
+
+    if not any(payload.get(k) is not None for k in ("tag_ids", "tags", "tag_edit")):
+        return
+    try:
+        canonicalize(db, ledger, key, item, payload.get("tag_edit"))
+    except TagConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 async def _commit_create_tx_fast(
     *,
     request: Request,
@@ -571,6 +582,7 @@ async def _commit_create_tx_fast(
         # 空 snapshot 跑 mutator —— 只为复用其字段规范化 + actor 标记逻辑。
         _snap, tx_id = _mutate_create_tx({"items": [], "count": 0}, mutate_payload)
         new_item = _snap["items"][0]
+        _web_tags(db, ledger, tx_id, new_item, mutate_payload)
 
         change_row = SyncChange(
             user_id=ledger.user_id,
@@ -750,6 +762,7 @@ async def _commit_write_fast_tx(
             minimal_snap = {"items": [prev_item], "count": 1}
             minimal_snap = update_transaction(minimal_snap, tx_id, mutate_payload)
             new_item = minimal_snap["items"][0]
+            _web_tags(db, ledger, tx_id, new_item, mutate_payload)
 
             change_row = SyncChange(
                 user_id=ledger.user_id,
@@ -963,12 +976,22 @@ async def _commit_write(
         try:
             next_snapshot, entity_id = mutate(snapshot)
         except KeyError:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Entity not found") from None
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Entity not found"
+            ) from None
         except PermissionError as exc:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+        if audit_action == "web_tag_delete" and entity_id:
+            from ...tag_integrity import TagConflict, protect_delete, retire
+
+            try:
+                protect_delete(db, ledger.user_id, entity_id)
+            except TagConflict as exc:
+                raise HTTPException(409, "tag has linked transactions or rules") from exc
+            retire(db, ledger.user_id, entity_id)
         now = _utcnow()
         # 不再写 ledger_snapshot 行。emit 个体 SyncChange + 同事务 projection 写入,
         # new_change_id 用 emit 出来的最后一条 SyncChange 的 change_id。

@@ -253,7 +253,7 @@ def test_editor_tag_link_survives_note_edits_and_respects_owner_and_clear():
         update([shared_tag], note="只改备注")
         update([shared_tag], tags=["通勤"], note="兼容旧版全局编辑")
         update([shared_tag], status=400, tags=["通勤"], tag_ids=[personal_tag])
-        update([], tags=["新的名称"])
+        update([shared_tag], status=409, tags=["新的名称"])
         update([shared_tag], tags=["通勤"], tag_ids=[shared_tag])
         update([], tags=[], tag_ids=[])
     finally:

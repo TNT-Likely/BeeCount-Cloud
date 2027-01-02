@@ -439,6 +439,9 @@ class SyncOperationReceipt(Base):
     action: Mapped[str] = mapped_column(String(16))
 
 
+    payload_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
 class SyncCursor(Base):
     __tablename__ = "sync_cursors"
     __table_args__ = (
@@ -789,6 +792,31 @@ class UserTagProjection(Base):
     name: Mapped[str | None] = mapped_column(Text, nullable=True)
     color: Mapped[str | None] = mapped_column(String(32), nullable=True)
     source_change_id: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+
+
+class TagPin(Base):
+    __tablename__ = "tag_pins"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    tag_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+
+
+class RetiredTag(Base):
+    __tablename__ = "retired_tags"
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    tag_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    target_id: Mapped[str | None] = mapped_column(String(255))
+
+
+class TagReceipt(Base):
+    __tablename__ = "tag_receipts"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    operation_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    result: Mapped[dict] = mapped_column(JSON)
 
 
 class ReadBudgetProjection(Base):

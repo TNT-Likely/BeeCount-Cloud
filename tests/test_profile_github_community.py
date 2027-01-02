@@ -103,7 +103,8 @@ def test_alembic_0031_github_community_upgrade_downgrade(monkeypatch, tmp_path):
     cfg.set_main_option("sqlalchemy.url", db_url)
 
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0031_github_community"]
+    assert script.get_heads() == ["0032_tag_workflow"]
+    assert script.get_revision("0032_tag_workflow").down_revision == "0031_github_community"
     rev_0031 = script.get_revision("0031_github_community")
     assert rev_0031 is not None
     assert rev_0031.down_revision == "0030_annual_reminders"

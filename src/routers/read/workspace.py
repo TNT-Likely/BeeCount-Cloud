@@ -7,17 +7,20 @@ projection 做聚合(tx 计数 / balance / category 排行等)。
 from __future__ import annotations
 
 import statistics as _stats
+from typing import Literal
 
+from fastapi import Query
 from pydantic import BaseModel
+from sqlalchemy import and_, func, or_
 from sqlalchemy import false as sa_false
 
-from ._shared import *  # noqa: F401,F403 — imports + helpers + router
-from ._category_hierarchy import (
-    workspace_category_filter_clause,
-    load_owner_hierarchies,
-)
-from ...models import ExchangeRateCache, UserExchangeRateProjection
+from ...models import ExchangeRateCache, ReadTxProjection, UserExchangeRateProjection
 from ...money import round_currency_amount
+from ._category_hierarchy import (
+    load_owner_hierarchies,
+    workspace_category_filter_clause,
+)
+from ._shared import *  # noqa: F401,F403 — imports + helpers + router
 
 # ---------------------------------------------------------------------------
 # 净值历史 — 响应 schema
@@ -34,6 +37,24 @@ class NetWorthHistoryOut(BaseModel):
     series: list[NetWorthHistorySeriesItemOut]
     multi_currency: bool
 
+def _with_tags(query, single, multiple, mode):
+    ids = ReadTxProjection.tag_sync_ids_json
+    if mode == "untagged":
+        return query.where(
+            or_(ids == "[]", and_(or_(ids.is_(None), ids == ""),
+                                  func.coalesce(ReadTxProjection.tags_csv, "") == ""))
+        )
+    wanted = set(multiple or [])
+    if single:
+        wanted.add(single)
+    if not wanted:
+        return query
+    # Values are encoded by the same JSON encoder as the projection. Escape
+    # wildcards, including '_' in imported IDs. Pagination runs after filtering.
+    clauses = [ids.contains(json.dumps(key, ensure_ascii=False), autoescape=True) for key in wanted]
+    return query.where((and_ if mode == "all" else or_)(*clauses))
+
+
 @router.get("/workspace/transactions", response_model=WorkspaceTransactionPageOut)
 def list_workspace_transactions(
     ledger_id: str | None = Query(default=None),
@@ -43,6 +64,8 @@ def list_workspace_transactions(
     q: str | None = Query(default=None),
     tx_sync_id: str | None = Query(default=None, description="按 tx 自身 syncId 精确过滤(用于 admin/integrity 跳到具体交易)"),
     tag_sync_id: str | None = Query(default=None, description="按 tag syncId 精确过滤,不走模糊搜索"),
+    tag_ids: list[str] | None = Query(default=None, max_length=100),
+    tag_match: Literal["any", "all", "untagged"] = Query(default="any"),
     category_sync_id: str | None = Query(default=None, description="按 category syncId 过滤"),
     include_children: bool = Query(default=True, description="按一级分类过滤时是否展开二级子分类（默认 true）"),
     direct_only: bool = Query(default=False, description="仅看直接记在该分类上的交易，不展开子分类"),
@@ -92,12 +115,7 @@ def list_workspace_transactions(
     # tx 自身 sync_id 过滤(单条精确查找)
     if tx_sync_id:
         query = query.where(ReadTxProjection.sync_id == tx_sync_id)
-    # Tag 精确过滤:用 tag_sync_ids_json LIKE 含引号形式 `"<sync_id>"`,确保是 JSON
-    # 数组里那个 id(而不是 note/tags_csv 里的字符串误匹配)。前端标签弹窗走这个参数。
-    if tag_sync_id:
-        query = query.where(
-            ReadTxProjection.tag_sync_ids_json.like(f'%"{tag_sync_id}"%')
-        )
+    query = _with_tags(query, tag_sync_id, tag_ids, tag_match)
     if category_sync_id:
         query = query.where(workspace_category_filter_clause(
             db, ledgers, category_sync_id,
@@ -307,6 +325,8 @@ def export_workspace_transactions_csv(
         description="按 sync_id 集合导出(批量选中场景);传入则忽略其它过滤参数",
     ),
     tag_sync_id: str | None = Query(default=None),
+    tag_ids: list[str] | None = Query(default=None, max_length=100),
+    tag_match: Literal["any", "all", "untagged"] = Query(default="any"),
     category_sync_id: str | None = Query(default=None),
     include_children: bool = Query(default=True),
     direct_only: bool = Query(default=False),
@@ -342,8 +362,9 @@ def export_workspace_transactions_csv(
     - 文件名:`beecount-<ledger>-<date_from>_<date_to>.csv`,中文走 RFC 5987
     """
     from urllib.parse import quote
-    from sqlalchemy.orm import aliased
+
     from fastapi.responses import StreamingResponse
+    from sqlalchemy.orm import aliased
 
     is_admin = _is_admin(current_user)
     lang_key = _normalize_lang(lang)
@@ -395,10 +416,7 @@ def export_workspace_transactions_csv(
             ))
         if tx_sync_id:
             query = query.where(ReadTxProjection.sync_id == tx_sync_id)
-        if tag_sync_id:
-            query = query.where(
-                ReadTxProjection.tag_sync_ids_json.like(f'%"{tag_sync_id}"%')
-            )
+        query = _with_tags(query, tag_sync_id, tag_ids, tag_match)
         if category_sync_id:
             query = query.where(workspace_category_filter_clause(
                 db, ledgers, category_sync_id,
@@ -850,9 +868,24 @@ def list_workspace_tags(
         )
     ) or 0)
 
-    tag_query = select(UserTagProjection).where(
-        UserTagProjection.user_id == target_user_id
+    from collections import Counter
+
+    from ...models import TagPin
+    from ...tag_integrity import dictionary, rule_refs
+
+    pinned = set(
+        db.scalars(
+            select(TagPin.tag_id).where(
+                TagPin.user_id == current_user.id, TagPin.owner_id == target_user_id
+            )
+        )
     )
+    usage = Counter(
+        i
+        for _, ids in rule_refs(db, target_user_id, dictionary(db, target_user_id))
+        for i in set(ids)
+    )
+    tag_query = select(UserTagProjection).where(UserTagProjection.user_id == target_user_id)
     if q:
         tag_query = tag_query.where(UserTagProjection.name.ilike(f"%{q}%"))
 
@@ -865,6 +898,10 @@ def list_workspace_tags(
                 id=tag.sync_id,
                 name=name,
                 color=tag.color,
+                sort_order=tag.sort_order,
+                revision=tag.source_change_id,
+                pinned=tag.sync_id in pinned,
+                rule_count=usage[tag.sync_id],
                 last_change_id=tag_last_change_id,
                 ledger_id="",
                 ledger_name="",
@@ -889,18 +926,19 @@ def list_workspace_tags(
     # 账本维度口径:折本位币(native ?? amount)+ 排除「不计收支」标记笔,
     # 与 analytics / _projection_totals / App getTagStats 一致(审查发现:
     # 此前此处两个口径都缺,多币种/标记场景下标签合计与分析页对不上)。
+    recent = {}
     tx_rows = db.execute(
         select(
             ReadTxProjection.tx_type,
             func.coalesce(ReadTxProjection.native_amount, ReadTxProjection.amount),
             ReadTxProjection.tag_sync_ids_json,
-            ReadTxProjection.tags_csv,
+            ReadTxProjection.tags_csv, ReadTxProjection.exclude_from_stats, ReadTxProjection.happened_at,
         ).where(
             ReadTxProjection.ledger_id.in_(ledger_internal_ids),
-            ReadTxProjection.exclude_from_stats == sa_false(),
+            ReadTxProjection.user_id==target_user_id,
         )
     ).all()
-    for tx_type_val, amount, tag_ids_json, tags_csv in tx_rows:
+    for tx_type_val, amount, tag_ids_json, tags_csv, excluded, used_at in tx_rows:
         matched_ids: set[str] = set()
         if tag_ids_json:
             try:
@@ -912,15 +950,19 @@ def list_workspace_tags(
                             matched_ids.add(tid_s)
             except json.JSONDecodeError:
                 pass
-        if not matched_ids and tags_csv:
+        if not tag_ids_json and tags_csv:
             for part in str(tags_csv).split(","):
                 key = part.strip().lower()
                 if key and key in tag_name_to_id:
                     matched_ids.add(tag_name_to_id[key])
         amt = float(amount or 0.0)
         for tid in matched_ids:
+            if tid not in recent or used_at > recent[tid]:
+                recent[tid] = used_at
             slot = tag_id_to_stats[tid]
             slot["count"] += 1.0
+            if excluded:
+                continue
             if tx_type_val == "expense":
                 slot["expense"] += amt
             elif tx_type_val == "income":
@@ -929,6 +971,7 @@ def list_workspace_tags(
         if e.id and e.id in tag_id_to_stats:
             s = tag_id_to_stats[e.id]
             e.tx_count = int(s["count"])
+            e.last_used = recent.get(e.id)
             e.expense_total = float(s["expense"])
             e.income_total = float(s["income"])
 

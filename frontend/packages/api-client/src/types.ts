@@ -364,6 +364,11 @@ export type ReadCategory = {
 }
 
 export type ReadTag = {
+  sort_order?: number
+  rule_count?: number
+  pinned?: boolean
+  last_used?: string | null
+  revision?: number
   id: string
   name: string
   color: string | null
@@ -701,6 +706,7 @@ export type TxPayload = {
   to_account_id?: string | null
   tags?: string | string[] | null
   tag_ids?: string[] | null
+  tag_edit?: { op: string; base: string[] }
   attachments?: AttachmentRef[] | null
   /** 不计入收支统计(income/expense 可填,transfer 无意义)。 */
   exclude_from_stats?: boolean | null

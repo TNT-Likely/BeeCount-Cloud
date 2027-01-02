@@ -89,6 +89,12 @@ def save_record(
         if kind == "recurring_rule":
             lock_sqlite_writer(db)
             lock_ledger_for_materialize(db, ledger.id)
+            # The schedule may have been previewed before a dictionary change.
+            if status not in {"deleted", "paused"}:
+                from ..tag_integrity import dictionary
+                links = data.get("rule", {}).get("transaction", {}).get("tag_ids") or []
+                if links and not set(links) <= dictionary(db,ledger.user_id).keys():
+                    raise ValueError("A recurring tag is not available in this ledger")
         require_ledger(db, user, ledger.external_id, write=True)
         before = None
         if record_id:
