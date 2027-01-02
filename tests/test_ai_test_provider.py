@@ -92,6 +92,8 @@ def _reset_rate_limit():
 
 def test_text_capability_happy_path():
     async def fake_post(self, url, headers=None, json=None, **_):
+        assert json is not None
+        assert json["max_tokens"] >= 256
         return httpx.Response(
             200,
             json={"choices": [{"message": {"content": "Hi! How can I help?"}}]},
@@ -125,8 +127,9 @@ def test_text_capability_happy_path():
 
 def test_vision_capability_happy_path():
     async def fake_post(self, url, headers=None, json=None, **_):
-        # 验证调用方传了 image_url
+        # 验证调用方传了 image_url，且 max_tokens 足以容纳默认思考模型的思考 token
         assert json is not None
+        assert json["max_tokens"] >= 256
         msg = json["messages"][0]["content"]
         assert any(part.get("type") == "image_url" for part in msg)
         return httpx.Response(

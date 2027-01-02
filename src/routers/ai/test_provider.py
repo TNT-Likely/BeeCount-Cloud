@@ -298,7 +298,7 @@ async def _test_text(
     payload: dict[str, Any] = {
         "model": model,
         "messages": [{"role": "user", "content": "hi"}],
-        "max_tokens": 16,
+        "max_tokens": 256,
         "temperature": 0.2,
     }
     if provider_dict is not None:
@@ -342,7 +342,7 @@ async def _test_vision(base_url: str, api_key: str, model: str) -> str:
                 ],
             }
         ],
-        "max_tokens": 16,
+        "max_tokens": 256,
         "temperature": 0.2,
     }
     headers = {
