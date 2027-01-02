@@ -8,7 +8,14 @@ from sqlalchemy import select
 
 from ...config import get_settings
 from ...models import Reconciliation, UserAccountProjection
-from ...services.reconciliation.balances import account, categories, owned, snapshot, targets
+from ...services.reconciliation.balances import (
+    account,
+    categories,
+    owned,
+    snapshot,
+    stale_reports,
+    targets,
+)
 from ...services.reconciliation.decisions import (
     Decision,
     choose,
@@ -16,7 +23,15 @@ from ...services.reconciliation.decisions import (
     report_summary,
     valid_target,
 )
-from ...services.reconciliation.statement import MAX_FILE, cents, fail, mapping, parse, table
+from ...services.reconciliation.statement import (
+    MAX_FILE,
+    cents,
+    fail,
+    mapping,
+    parse,
+    private_key,
+    table,
+)
 from ._shared import (
     DB,
     READ,
@@ -46,9 +61,33 @@ def options(db: DB, user: Owner) -> dict:
             UserAccountProjection.currency == "CNY",
         )
     )
+    shortcuts: dict[str, dict] = {}
+    for row in db.execute(
+        select(
+            Reconciliation.account_id, Reconciliation.id, Reconciliation.month, Reconciliation.slot
+        )
+        .where(
+            Reconciliation.user_id == user.id,
+            Reconciliation.slot.in_(("draft", "active")),
+            (Reconciliation.slot == "active")
+            | (Reconciliation.updated_at >= datetime.now(timezone.utc) - timedelta(days=30)),
+        )
+        .order_by(Reconciliation.slot.desc(), Reconciliation.month.desc())
+    ):
+        shortcuts.setdefault(
+            row.account_id, {"id": row.id, "month": row.month, "draft": row.slot == "draft"}
+        )
     return {
         "mode": mode,
-        "accounts": [{"id": c.sync_id, "name": c.name, "suffix": c.card_last_four} for c in cards],
+        "accounts": [
+            {
+                "id": c.sync_id,
+                "name": c.name,
+                "suffix": c.card_last_four,
+                "recent": shortcuts.get(c.sync_id),
+            }
+            for c in cards
+        ],
         "books": targets(db, user.id, owned(db, user.id)),
         "categories": list(categories(db, user.id).values()),
     }
@@ -57,14 +96,15 @@ def options(db: DB, user: Owner) -> dict:
 @router.get("/history")
 def history(account_id: str, db: DB, user: Owner) -> list[dict]:
     require_mode("balance")
-    account(db, user.id, account_id)
+    card = account(db, user.id, account_id)
     sessions = db.scalars(
         select(Reconciliation)
         .where(Reconciliation.user_id == user.id, Reconciliation.account_id == account_id)
         .order_by(Reconciliation.month.desc(), Reconciliation.updated_at.desc())
-    )
+    ).all()
+    stale = stale_reports(db, card, [s for s in sessions if s.slot == "active"])
     return [
-        report_summary(s)
+        {**report_summary(s), "stale": s.id in stale}
         for s in sessions
         if s.slot != "draft"
         or s.updated_at.replace(tzinfo=timezone.utc)
@@ -135,11 +175,17 @@ class Setup(BalanceInput):
     zero_activity: bool = False
     replace_id: str | None = None
     replace_version: int | None = None
+    replacement_token: str = ""
 
 
 @router.post("/sessions", dependencies=[WRITE])
 def prepare(
-    db: DB, user: Owner, bank: UploadFile, settings: str = Form(...), aux: UploadFile | None = None
+    db: DB,
+    user: Owner,
+    bank: UploadFile,
+    settings: str = Form(...),
+    aux: UploadFile | None = None,
+    preview: bool = False,
 ) -> dict:
     require_mode("draft")
     try:
@@ -175,7 +221,10 @@ def prepare(
     )
     if not primary["rows"] and not req.zero_activity:
         fail("EMPTY")
-    start_write(db)
+    if preview and not req.replace_id:
+        fail("MAPPING")
+    if not preview:
+        start_write(db)
     snap = snapshot(db, user.id, req.account, req.month, req.zone)
     if req.target and not valid_target(snap, req.target):
         fail("TARGET", 409)
@@ -226,6 +275,19 @@ def prepare(
             parent=draft.data.get("parent"),
             number=draft.data.get("number", 1),
         )
+        refresh(data, snap, categories(db, user.id))
+        revised = {r["source"]: r for r in primary["rows"]}
+        summary = {
+            "added": len(revised.keys() - old_rows.keys()),
+            "removed": len(old_rows.keys() - revised.keys()),
+            "changed": sum(revised[k] != old_rows[k] for k in revised.keys() & old_rows.keys()),
+            "kept": len(data["choices"]),
+            "token": private_key([user.id, draft.id, draft.version, data]),
+        }
+        if preview:
+            return summary
+        if req.replacement_token != summary["token"]:
+            fail("STALE", 409)
         draft.version += 1
     else:
         if "active" in slots or req.replace_id:
@@ -234,7 +296,7 @@ def prepare(
             user_id=user.id, account_id=req.account, month=req.month, state="draft", slot="draft"
         )
         db.add(draft)
-    refresh(data, snap, categories(db, user.id))
+        refresh(data, snap, categories(db, user.id))
     draft.data = data
     persist(db)
     return response(db, draft, snap)

@@ -170,7 +170,7 @@ def table(content: bytes) -> tuple[list[str], list[list[str]]]:
         headers = [v.strip() for v in next(stream)]
         if (
             not 1 < len(headers) <= 100
-            or len(set(headers)) != len(headers)
+            or len({h.casefold() for h in headers}) != len(headers)
             or any(not v or len(v) > 120 for v in headers)
         ):
             fail("HEADERS")
@@ -248,8 +248,8 @@ def parse(
     # A known currency, identity or status column cannot be silently dropped.
     guessed = mapping(headers)
     if any(
-        guessed[k] and not names.get(k)
-        for k in ("status", "currency", "account", "direction", "id")
+        guessed[k] and guessed[k] != names.get(k)
+        for k in ("status", "currency", "account", "direction", "id", "bank_id")
     ):
         fail("MAPPING")
     start, end, tz = period(month, zone)

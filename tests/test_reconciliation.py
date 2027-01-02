@@ -1,6 +1,7 @@
 """Authenticated Web API through production diff writer, projections and private receipts."""
 
 import json
+from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
@@ -12,7 +13,7 @@ from test_mcp_attachments import run
 from src.config import get_settings
 from src.mcp import capability_tools as cap
 from src.mcp.tools import write_tools
-from src.models import LedgerMember, ReadTxProjection, ReconciliationLink, SyncChange
+from src.models import Ledger, LedgerMember, ReadTxProjection, ReconciliationLink, SyncChange
 from src.services.reconciliation.statement import cents, parse, period
 
 BASE = "/api/v1/reconciliations"
@@ -75,7 +76,7 @@ def create(rec, amount, time="2026-12-28T18:32:00+08:00"):
     )
 
 
-def prepare(rec, content=STORE + BUS, wallet=WALLET, status=200, **patch):
+def prepare(rec, content=STORE + BUS, wallet=WALLET, status=200, preview=False, **patch):
     settings = dict(
         account=rec.card,
         month="2026-12",
@@ -90,7 +91,7 @@ def prepare(rec, content=STORE + BUS, wallet=WALLET, status=200, **patch):
     return call(
         rec,
         "POST",
-        "/sessions",
+        "/sessions?preview=true" if preview else "/sessions",
         status=status,
         data={"settings": json.dumps({**settings, **patch})},
         files=files,
@@ -332,3 +333,175 @@ def test_split_columns_duplicates_and_malformed_rows():
         start.isoformat() == "2026-11-30T16:00:00+00:00"
         and end.isoformat() == "2026-12-31T16:00:00+00:00"
     )
+
+
+def test_replace_requires_unchanged_preview_and_preserves_only_safe_choices(rec):
+    row = ready(rec)
+    updates = dict(
+        content=STORE + BUS.replace("Bus", "Rail"),
+        replace_id=row["id"],
+        replace_version=row["version"],
+    )
+    diff = prepare(rec, preview=True, **updates)
+    assert diff["changed"] == 1 and diff["kept"] == 1
+    assert get(rec, row)["version"] == row["version"]
+    assert prepare(rec, status=409, **updates)["error_code"] == "STALE"
+    assert (
+        prepare(rec, status=409, replacement_token=diff["token"], closing="0", **updates)[
+            "error_code"
+        ]
+        == "STALE"
+    )
+    new = prepare(rec, replacement_token=diff["token"], **updates)
+    assert len(new["choices"]) == 1 and new["version"] == row["version"] + 1
+    assert get(rec, row)["bank"]["rows"][1]["label"] == "Rail"
+    prepare(rec, preview=True, status=412, **updates)
+
+
+def test_report_list_revalidates_prior_balance_and_omits_future_changes(rec):
+    row = ready(rec)
+    confirm(rec, row)
+
+    def history():
+        return call(rec, "GET", "/history?account_id=" + rec.card)
+
+    assert history()[0]["stale"] is False
+    create(rec, 6, "2027-01-01T00:00:00+08:00")
+    assert history()[0]["stale"] is False
+    create(rec, 7, "2026-11-30T23:59:59+08:00")
+    assert history()[0]["stale"] is True and get(rec, row)["stale"] is True
+    assert history()[0]["book"] == 843260
+
+
+def test_transfer_sides_other_owned_books_and_member_scope(rec):
+    outsider, _, _ = rec.register("joined@example.com")
+    with rec.sessions() as db:
+        foreign = db.scalar(select(Ledger).filter_by(user_id=outsider.id))
+        other = Ledger(user_id=rec.user.id, name="Shared owned", external_id="other")
+        db.add(other)
+        db.flush()
+        db.add(LedgerMember(ledger_id=foreign.id, user_id=rec.user.id, role="editor"))
+        db.add(LedgerMember(ledger_id=other.id, user_id=outsider.id, role="viewer"))
+        for book_id, sender, receiver, amount, key in [
+            (rec.target, "cash", rec.card, 500, "in"),
+            (other.id, rec.card, "cash", 350, "out"),
+            (foreign.id, "cash", rec.card, 60, "other"),
+            (other.id, "cash", "card-same-name", 7, "similar"),
+        ]:
+            db.add(
+                ReadTxProjection(
+                    ledger_id=book_id,
+                    user_id=rec.user.id,
+                    tx_type="transfer",
+                    amount=amount,
+                    happened_at=datetime(2026, 12, 3, 12, tzinfo=timezone.utc),
+                    sync_id=key,
+                    from_account_sync_id=sender,
+                    to_account_sync_id=receiver,
+                    exclude_from_stats=True,
+                    exclude_from_budget=True,
+                )
+            )
+        db.commit()
+    row = prepare(
+        rec,
+        "2026-12-03,500,posted,Transfer,A,CNY,0826\n2026-12-04,-350,posted,Transfer,B,CNY,0826\n",
+        None,
+        closing="8791.10",
+    )
+    assert sorted((b["movement"], b["writable"]) for b in row["snapshot"]["books"]) == [
+        (-35000, False),
+        (50000, True),
+    ]
+    assert {t["leg"] for t in row["transactions"].values()} == {"in", "out"}
+    links = [
+        dict(
+            source=r["source"],
+            action="link",
+            leg=next(k for k, t in row["transactions"].items() if t["amount"] == r["amount"]),
+        )
+        for r in row["bank"]["rows"]
+    ]
+    assert confirm(rec, pick(rec, row, links))["created_ids"] == []
+    assert call(rec, "GET", "/history?account_id=" + rec.card)[0]["stale"] is False
+
+
+def test_zero_activity_requires_attestation_and_stays_distinct_from_balance(rec):
+    assert prepare(rec, "", None, closing="8641.10", status=422)["error_code"] == "EMPTY"
+    draft = prepare(rec, "", None, closing="8641.10", zero_activity=True)
+    shortcut = call(rec, "GET", "/options")["accounts"][0]["recent"]
+    assert shortcut == {"month": "2026-12", "draft": True, "id": draft["id"]}
+    assert confirm(rec, draft)["created_ids"] == []
+    assert call(rec, "GET", "/options")["accounts"][0]["recent"]["draft"] is False
+    assert get(rec, draft)["state"] == "closed"
+    with rec.sessions() as db:
+        assert db.query(SyncChange).filter_by(entity_type="transaction").count() == 0
+
+
+def test_no_implicit_currency_override_and_no_truncation_of_loose_candidates(rec):
+    csv = HEAD + BUS.replace("CNY", "USD").replace("Bus", "CNY")
+    forged = dict(
+        date="posted_at",
+        amount="amount",
+        currency="merchant",
+        account="account",
+        id="event_id",
+        status="status",
+    )
+    with pytest.raises(HTTPException) as error:
+        parse(
+            csv.encode(),
+            forged,
+            namespace=[rec.user.id, rec.card, "bank"],
+            month="2026-12",
+            zone="Asia/Shanghai",
+            posted_only=False,
+            suffix="0826",
+        )
+    assert error.value.detail["error_code"] == "MAPPING"
+    with rec.sessions() as db:
+        db.add_all(
+            [
+                ReadTxProjection(
+                    ledger_id=rec.target,
+                    user_id=rec.user.id,
+                    tx_type="expense",
+                    amount=80,
+                    happened_at=datetime(2026, 12, 30, 12, tzinfo=timezone.utc),
+                    sync_id=f"unassigned-{n}",
+                )
+                for n in range(31)
+            ]
+        )
+        db.commit()
+    row = prepare(rec, BUS, None, closing="8561.10")
+    assert len(row["nearby"]) == 31 and row["transactions"] == {}
+    assert row["snapshot"]["closing"] == 864110
+    assert "PENDING" in row["blockers"]
+
+
+def test_earlier_source_cannot_be_occupied_twice_across_periods(rec):
+    row = ready(rec)
+    confirm(rec, row)
+    next_month = prepare(
+        rec,
+        BUS.replace("2026-12-30", "2027-01-03"),
+        None,
+        month="2027-01",
+        opening="8432.60",
+        closing="8352.60",
+    )
+    checked = pick(
+        rec,
+        next_month,
+        [dict(action="create", source=next_month["bank"]["rows"][0]["source"], category=rec.cat)],
+    )
+    assert checked["blockers"] == ["OCCUPIED"]
+    assert action(rec, checked, "review", status=409)["error_code"] == "OCCUPIED"
+    assert (
+        action(rec, get(rec, row), "review?action=undo", status=409)["error_code"] == "DEPENDENCY"
+    )
+    call(rec, "DELETE", "/sessions/" + next_month["id"], version=checked["version"])
+    confirm(rec, get(rec, row), "undo")
+    with rec.sessions() as db:
+        assert db.query(ReadTxProjection).count() == 1

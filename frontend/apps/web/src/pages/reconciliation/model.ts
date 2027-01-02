@@ -9,7 +9,7 @@ export function money(fen: number, signed = false) {
   )
 }
 export function dateLabel(iso: string, zone: string) {
-  return new Intl.DateTimeFormat('en-GB', {
+  return new Intl.DateTimeFormat('sv-SE', {
     timeZone: zone,
     month: '2-digit',
     day: '2-digit',

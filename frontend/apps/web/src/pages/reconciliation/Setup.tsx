@@ -100,6 +100,11 @@ export function Setup({
   const [zero, setZero] = useState(false)
   const [checked, setChecked] = useState(false)
   const [replaceChecked, setReplaceChecked] = useState(false)
+  const [diff, setDiff] = useState<Awaited<ReturnType<ReconApi['replacement']>>>()
+  useEffect(() => {
+    setDiff(undefined)
+    setReplaceChecked(false)
+  }, [bank, aux, zone, month, closing, opening, target, posted, wallet, zero])
   const handoff = useRef(false)
   const upload = (file: File | undefined, extra: boolean) => {
     const put = extra ? setAux : setBank
@@ -137,8 +142,13 @@ export function Setup({
           zero_activity: zero,
           replace_id: replace?.id,
           replace_version: replace?.version,
+          replacement_token: diff?.token,
         }),
       )
+      if (replace && !diff) {
+        setDiff(await api.replacement(payload))
+        return
+      }
       open(await api.prepare(payload))
     })
   }
@@ -328,15 +338,25 @@ export function Setup({
             <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
             {t('recon.attest')}
           </label>
-          {replace && (
-            <label className="rc-check">
-              <input
-                type="checkbox"
-                checked={replaceChecked}
-                onChange={(e) => setReplaceChecked(e.target.checked)}
-              />
-              {t('recon.replaceConfirm')}
-            </label>
+          {replace && diff && (
+            <div className="rc-alert">
+              <p>
+                {t('recon.changes', {
+                  added: diff.added,
+                  removed: diff.removed,
+                  changed: diff.changed,
+                  kept: diff.kept,
+                })}
+              </p>
+              <label className="rc-check">
+                <input
+                  type="checkbox"
+                  checked={replaceChecked}
+                  onChange={(e) => setReplaceChecked(e.target.checked)}
+                />
+                {t('recon.replaceConfirm')}
+              </label>
+            </div>
           )}
         </>
       )}
@@ -348,11 +368,19 @@ export function Setup({
             !month ||
             !closing ||
             !zone ||
-            (statement && (!bank || !opening || !checked || (!!replace && !replaceChecked)))
+            (statement && (!bank || !opening || !checked || (!!diff && !replaceChecked)))
           }
           onClick={submit}
         >
-          {t(statement ? 'recon.start' : 'recon.compare')}
+          {t(
+            replace
+              ? diff
+                ? 'recon.replace'
+                : 'recon.previewChanges'
+              : statement
+                ? 'recon.start'
+                : 'recon.compare',
+          )}
         </Button>
       </div>
     </section>

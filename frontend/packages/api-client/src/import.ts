@@ -7,7 +7,7 @@
  *  - executeImport(token)          —— SSE 流,生成 stage / complete / error 事件
  *  - cancelImport(token)           —— DELETE 取消
  */
-import { API_BASE, authedDelete, authedPost } from './http'
+import { API_BASE, authedRequest, authedPost } from './http'
 import { ApiError, extractApiError } from './errors'
 
 export type ImportSourceFormat = 'beecount' | 'alipay' | 'wechat' | 'generic'
@@ -238,6 +238,9 @@ export async function* streamExecuteImport(
 
 // ──────────────── cancel ────────────────
 
-export async function cancelImport(token: string, importToken: string): Promise<void> {
-  await authedDelete(`/import/${encodeURIComponent(importToken)}`, token)
+export async function cancelImport(token: string, importToken: string): Promise<boolean> {
+  const result = await authedRequest<{ cancelled: boolean }>(token, `/import/${encodeURIComponent(importToken)}`, {
+    method: 'DELETE', signal: AbortSignal.timeout(10000),
+  })
+  return result.cancelled
 }

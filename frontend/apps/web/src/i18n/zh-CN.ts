@@ -1,5 +1,6 @@
 const zhCN = {
   "recon.title": "对账",
+  "recon.expiredPreview": "原导入预览已失效或已在执行，请先检查账本再重新选择文件。",
   "recon.import": "先核对已有记录",
   "recon.back": "返回",
   "recon.quick": "只核余额",
@@ -31,6 +32,8 @@ const zhCN = {
   "recon.postedOnly": "未提供状态列的文件只包含已入账记录",
   "recon.zero": "银行确认本期没有任何入账（仅空账单勾选）",
   "recon.attest": "我已核实卡号、币种和期初期末余额，主账单覆盖整月已入账交易。",
+  "recon.previewChanges": "检查替换差异",
+  "recon.changes": "银行流水新增 {added} 笔，移除 {removed} 笔，变化 {changed} 笔。可沿用 {kept} 个选择。",
   "recon.replaceConfirm": "确认替换此草稿的账单。变化的记录和辅助凭证需要重新确认。",
   "recon.noWrites": "仅保存私有草稿，提交前不会写入账本。",
   "recon.onlyBalance": "仅核余额，尚未核对流水。",
@@ -131,6 +134,7 @@ const zhCN = {
   "recon.state.superseded": "已被新版替代",
   "recon.state.reversed": "已撤销",
   "recon.version": "版本 {n}",
+  "recon.seeReport": "查看 {month} 报告",
   "recon.resume": "继续核对",
   "recon.undoWarning": "撤销 {linked} 笔关联，移除本次新增的 {count} 笔。原有交易保留。",
   "recon.confirmTitle": "关联 {linked} 笔已有交易，新增 {count} 笔",

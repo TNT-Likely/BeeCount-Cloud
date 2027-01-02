@@ -3,7 +3,7 @@
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from ...models import Reconciliation, ReconciliationLink
@@ -20,10 +20,6 @@ class Decision(BaseModel):
     reason: Literal[
         "", "duplicate", "account", "transfer", "amount", "transit", "other_card", "unrelated"
     ] = ""
-
-
-def empty_report() -> dict:
-    return {"links": {}, "created": {}}
 
 
 def delta(data: dict) -> int:
@@ -164,6 +160,23 @@ def blockers(db: Session, session: Reconciliation, data: dict, snap: dict, cats:
         problems.append("CATEGORY")
     if data["closing"] - snap["closing"] != delta(data):
         problems.append("DIFFERENCE")
+    if not problems:
+        # Check before presenting a review. Constraints also enforce exclusivity at commit.
+        linked_sources = [k for k, v in choices.items() if v["action"] in ("link", "create", "aux")]
+        conflict = (
+            select(ReconciliationLink.report_id)
+            .where(
+                ReconciliationLink.user_id == session.user_id,
+                ReconciliationLink.report_id != data.get("parent"),
+                or_(
+                    ReconciliationLink.source.in_(linked_sources),
+                    ReconciliationLink.primary_leg.in_(snap["transactions"].keys()),
+                ),
+            )
+            .limit(1)
+        )
+        if db.scalar(conflict):
+            problems.append("OCCUPIED")
     return problems
 
 

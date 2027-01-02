@@ -3,7 +3,12 @@ import { authedRequest } from './http'
 export type ReconBook = { id: string; name: string; writable: boolean; movement: number }
 export type ReconOptions = {
   mode: 'off' | 'balance' | 'draft' | 'full'
-  accounts: { id: string; name: string; suffix?: string }[]
+  accounts: {
+    id: string
+    name: string
+    suffix?: string
+    recent?: { id: string; month: string; draft: boolean } | null
+  }[]
   books: ReconBook[]
   categories: { id: string; name: string; kind: string; parent?: string }[]
 }
@@ -55,6 +60,7 @@ export type ReconRecord = {
   book: number
   count: number
   created: number
+  stale?: boolean
   updated_at: string
 }
 type Statement = { rows: ReconLine[]; skipped: { line: number; reason: string }[]; count: number }
@@ -75,7 +81,6 @@ export type ReconSession = ReconRecord & {
     label: string
     book: string
   }[]
-  stale?: boolean
   invalidated?: string[]
   blockers: string[]
   before?: number
@@ -126,6 +131,12 @@ export function reconciliationApi(token: string) {
       data.set('file', file)
       return send<ReconColumns>('/columns', 'POST', data)
     },
+    replacement: (payload: FormData) =>
+      send<{ added: number; removed: number; changed: number; kept: number; token: string }>(
+        '/sessions?preview=true',
+        'POST',
+        payload,
+      ),
     prepare: (payload: FormData) => send<ReconSession>('/sessions', 'POST', payload),
     balance: (data: ReconSetup) =>
       send<{ closing: number; snapshot: ReconSnapshot }>('/balance-preview', 'POST', data),

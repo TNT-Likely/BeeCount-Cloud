@@ -17,6 +17,7 @@ import {
 import {
   type ImportFieldMapping,
   type ImportSummary,
+  cancelImport,
   reconciliationApi,
   previewImport,
   uploadImport,
@@ -218,11 +219,23 @@ export function ImportPage() {
           </Card>
 
           {canReconcile && phase === 'preview' && sourceFile.current?.name.toLowerCase().endsWith('.csv') && (
-            <Button variant="outline" onClick={() => {
-              if (!sourceFile.current) return
-              handOffStatement(sourceFile.current, token)
-              sourceFile.current = null
-              navigate('/app/accounts/reconcile', { state: { fromImport: true } })
+            <Button variant="outline" onClick={async () => {
+              const file = sourceFile.current
+              if (!file) return
+              setPhase('uploading')
+              try {
+                if (!await cancelImport(token, summary.import_token)) {
+                  setPhase('idle')
+                  toast.error(t('recon.expiredPreview'))
+                  return
+                }
+                handOffStatement(file, token)
+                sourceFile.current = null
+                navigate('/app/accounts/reconcile', { replace: true, state: { fromImport: true } })
+              } catch (err) {
+                setPhase('preview')
+                toast.error(localizeError(err, t))
+              }
             }}>{t('recon.import')}</Button>
           )}
 

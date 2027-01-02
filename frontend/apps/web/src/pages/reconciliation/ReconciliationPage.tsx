@@ -345,7 +345,7 @@ function Workspace() {
                 <button className="rc-line w-full py-4 text-left" key={r.id} onClick={() => view(r.id)}>
                   <span>
                     <b>
-                      {r.month} · {t('recon.state.' + r.state)}
+                      {r.month} · {t(r.stale ? 'recon.stale' : 'recon.state.' + r.state)}
                     </b>
                     <small className="block">
                       {r.state === 'balance'

@@ -1,5 +1,6 @@
 const en = {
   "recon.title": "Reconcile",
+  "recon.expiredPreview": "The import preview expired or is already running. Check your ledger before selecting the file again.",
   "recon.import": "Check existing records first",
   "recon.back": "Back",
   "recon.quick": "Check balance",
@@ -31,6 +32,8 @@ const en = {
   "recon.postedOnly": "Files without a status column contain only posted transactions",
   "recon.zero": "The bank confirms no activity this month (empty statements only)",
   "recon.attest": "I verified the card, currency and balances. The statement includes all posted transactions for this month.",
+  "recon.previewChanges": "Preview changes",
+  "recon.changes": "Bank entries added {added}, removed {removed}, changed {changed}. {kept} choices can be kept.",
   "recon.replaceConfirm": "Replace the statement in this draft. Recheck changed entries and supporting receipts.",
   "recon.noWrites": "Save a private draft. No ledger changes until confirmation.",
   "recon.onlyBalance": "Balance only. Transactions have not been matched.",
@@ -131,6 +134,7 @@ const en = {
   "recon.state.superseded": "Superseded",
   "recon.state.reversed": "Reversed",
   "recon.version": "Version {n}",
+  "recon.seeReport": "View {month} report",
   "recon.resume": "Resume",
   "recon.undoWarning": "Undo {linked} links and remove {count} new entries. Earlier transactions stay.",
   "recon.confirmTitle": "Link {linked} existing transactions and create {count}",

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { reconciliationApi, type WorkspaceAccount } from '@beecount/api-client'
+import { reconciliationApi, type ReconOptions, type WorkspaceAccount } from '@beecount/api-client'
 
 import type { AttachmentRef } from '@beecount/api-client'
 import type {
@@ -93,15 +93,15 @@ export function AccountDetailDialog({
   const t = useT()
   const { profileMe, token, sessionUserId } = useAuth()
   const navigate = useNavigate()
-  const [available, setAvailable] = useState('')
+  const [available, setAvailable] = useState<ReconOptions['accounts'][number]>()
   const owner = (account as WorkspaceAccount | null)?.created_by_user_id
   useEffect(() => {
-    setAvailable('')
+    setAvailable(undefined)
     if (account?.account_type !== 'bank_card' || account.currency !== 'CNY' ||
         (owner && sessionUserId && owner !== sessionUserId)) return
     let active = true
     void reconciliationApi(token).options().then(options => {
-      if (active && options.accounts.some(c => c.id === account.id)) setAvailable(account.id)
+      if (active) setAvailable(options.accounts.find(c => c.id === account.id))
     }).catch(() => {})
     return () => { active = false }
   }, [account?.id, account?.account_type, account?.currency, owner, sessionUserId, token])
@@ -189,9 +189,12 @@ export function AccountDetailDialog({
             {/* 信用卡 / 银行卡专属信息:bank_name / 卡号末 4 / 信用额度 /
                 账单日 / 还款日 + 倒计时。普通账户类型不渲染。 */}
             <AccountCardInfo account={account} hasStatementHero={Boolean(isCreditCard && creditStatement)} t={t}
-              onReconcile={available && available === account.id ? () => {
+              reconcileLabel={available?.recent
+                ? t(available.recent.draft ? 'recon.resume' : 'recon.seeReport', { month: available.recent.month })
+                : t('recon.title')}
+              onReconcile={available && available.id === account.id ? () => {
                 onClose()
-                navigate('/app/accounts/reconcile', { state: { card: account.id, scope } })
+                navigate('/app/accounts/reconcile' + (available.recent ? '/' + available.recent.id : ''), { state: { card: account.id, scope } })
               } : undefined} />
 
             <div className="min-h-0 flex-1 overflow-y-auto">
@@ -637,6 +640,7 @@ function AccountStatsHeader({
  */
 function AccountCardInfo({
   onReconcile,
+  reconcileLabel,
   account,
   hasStatementHero,
   t,
@@ -644,6 +648,7 @@ function AccountCardInfo({
   account: AccountWithStats
   hasStatementHero: boolean
   onReconcile?: () => void
+  reconcileLabel: string
   t: (key: string, params?: Record<string, string | number>) => string
 }) {
   const accountType = account.account_type || ''
@@ -692,7 +697,7 @@ function AccountCardInfo({
           {onReconcile && (
             <button type="button" onClick={onReconcile}
               className="ml-auto rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium hover:bg-primary/10">
-              {t('recon.title')}
+              {reconcileLabel}
             </button>
           )}
         </div>

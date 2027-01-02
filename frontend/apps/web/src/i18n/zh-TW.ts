@@ -1,5 +1,6 @@
 const zhTW = {
   "recon.title": "對帳",
+  "recon.expiredPreview": "原匯入預覽已失效或正在執行，請先檢查帳本再重新選擇檔案。",
   "recon.import": "先核對已有紀錄",
   "recon.back": "返回",
   "recon.quick": "只核餘額",
@@ -31,6 +32,8 @@ const zhTW = {
   "recon.postedOnly": "未提供狀態欄的檔案僅含已入帳紀錄",
   "recon.zero": "銀行確認本期沒有任何入帳（僅空帳單勾選）",
   "recon.attest": "我已核實卡號、幣別與期初期末餘額，主帳單涵蓋整月已入帳交易。",
+  "recon.previewChanges": "檢查替換差異",
+  "recon.changes": "銀行明細新增 {added} 筆，移除 {removed} 筆，變更 {changed} 筆。可沿用 {kept} 個選擇。",
   "recon.replaceConfirm": "確認替換此草稿的帳單。異動紀錄與輔助憑證需要重新確認。",
   "recon.noWrites": "僅儲存私人草稿，送出前不會寫入帳本。",
   "recon.onlyBalance": "僅核餘額，尚未核對明細。",
@@ -131,6 +134,7 @@ const zhTW = {
   "recon.state.superseded": "已由新版取代",
   "recon.state.reversed": "已撤銷",
   "recon.version": "版本 {n}",
+  "recon.seeReport": "查看 {month} 報告",
   "recon.resume": "繼續核對",
   "recon.undoWarning": "撤銷 {linked} 筆關聯，移除本次新增的 {count} 筆。原有交易保留。",
   "recon.confirmTitle": "關聯 {linked} 筆已有交易，新增 {count} 筆",

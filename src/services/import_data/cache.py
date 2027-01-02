@@ -129,7 +129,7 @@ def update_token(
 
 
 def consume_token(*, token: str, user_id: str) -> _Entry | None:
-    """execute 完成后调,从 cache 删掉 token —— 防止重复执行。"""
+    """校验通过、写入前独占此预览，防止重复执行或同时转入对账。"""
     with _lock:
         entry = _TOKENS.pop(token, None)
         if entry is None or entry.user_id != user_id:
