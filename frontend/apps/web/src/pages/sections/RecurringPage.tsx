@@ -224,14 +224,14 @@ function LedgerRules({ ledger, ledgerName, currency }: { ledger: string; ledgerN
           {tx.tx_type === 'transfer' ? <>{resource('from_account')}{resource('to_account')}</> : <>{resource('category')}{resource('account')}</>}
           <div className="col-span-2 grid gap-1.5">
             <span id="recurring-tags-label" className="text-sm font-medium">{t('tags.title')}</span>
-            <button type="button" aria-labelledby="recurring-tags-label recurring-tags-value"
-              aria-haspopup="dialog" className={selectClass + ' flex items-center justify-between gap-2 text-left'}
+            <Button type="button" variant="outline" aria-labelledby="recurring-tags-label recurring-tags-value"
+              aria-haspopup="dialog" className="min-w-0 justify-between gap-2 bg-muted px-3 text-left font-normal shadow-sm"
               onClick={() => setTagDraft(selectedTagNames)}>
               <span id="recurring-tags-value" className={selectedTagNames.length ? 'truncate' : 'text-muted-foreground'}>
                 {selectedTagNames.length ? selectedTagNames.join(', ') : t('common.none')}
               </span>
               <ChevronRight size={16} className="shrink-0 text-muted-foreground" aria-hidden />
-            </button>
+            </Button>
           </div>
           <Field title={t('recurring.frequency')}><select className={selectClass} value={config.frequency} onChange={e => edit({frequency:e.target.value as RuleConfig['frequency'],day_of_month:null,day_of_week:null,month_of_year:null})}>
             {['daily','weekly','monthly','yearly'].map(k => <option key={k} value={k}>{t(`recurring.${k}`)}</option>)}</select></Field>

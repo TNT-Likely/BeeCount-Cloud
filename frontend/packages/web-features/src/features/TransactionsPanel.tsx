@@ -1,3 +1,4 @@
+import { ChevronDown } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import {
@@ -551,11 +552,13 @@ export function TransactionsPanel({
               ) : (
                 // 跟同行的 SelectTrigger 视觉对齐:h-10 + bg-muted + border-input,
                 // 图标用 h-6 w-6 圆形塞得进 40px 高度,不撑大行高。
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  aria-haspopup="dialog"
                   disabled={dictionariesLoading}
                   onClick={() => setCategoryPickerOpen(true)}
-                  className="flex h-10 w-full items-center gap-2 rounded-md border border-input bg-muted px-3 py-2 text-left text-sm shadow-sm transition-colors hover:bg-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="w-full min-w-0 gap-2 bg-muted px-3 text-left font-normal shadow-sm"
                 >
                   {selectedCategoryRow ? (
                     <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/15">
@@ -576,8 +579,8 @@ export function TransactionsPanel({
                   >
                     {categoryValue || t('transactions.placeholder.categoryName')}
                   </span>
-                  <span className="text-xs text-muted-foreground opacity-60">▾</span>
-                </button>
+                  <ChevronDown aria-hidden size={16} className="shrink-0 opacity-60" />
+                </Button>
               )}
             </div>
 
@@ -674,11 +677,13 @@ export function TransactionsPanel({
               {/* tag 多选改用 TagPickerDialog —— mobile 风格的 chip 选择,带搜索
                   + 颜色块,比 DropdownMenu 直观。trigger 按钮里把已选标签缩略
                   显示成彩色 chip,空时占位文案。视觉上跟同行的 SelectTrigger 同高。 */}
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                aria-haspopup="dialog"
                 disabled={dictionariesLoading}
                 onClick={() => setTagPickerOpen(true)}
-                className="flex h-10 w-full items-center gap-2 rounded-md border border-input bg-muted px-3 py-2 text-left text-sm shadow-sm transition-colors hover:bg-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
+                className="w-full min-w-0 gap-2 bg-muted px-3 text-left font-normal shadow-sm"
               >
                 <span className="flex flex-1 items-center gap-1 overflow-hidden">
                   {selectedTags.length === 0 ? (
@@ -709,8 +714,8 @@ export function TransactionsPanel({
                     </span>
                   )}
                 </span>
-                <span className="text-xs text-muted-foreground opacity-60">▾</span>
-              </button>
+                <ChevronDown aria-hidden size={16} className="shrink-0 opacity-60" />
+              </Button>
             </div>
             <div className="space-y-1 md:col-span-2">
               <Label>{t('transactions.table.note')}</Label>

@@ -25,7 +25,7 @@ import {
   isSharedEditorLedger,
 } from '../../lib/shared-ledger-mappers'
 
-import { CheckSquare, Download, SlidersHorizontal } from 'lucide-react'
+import { CheckSquare, ChevronDown, Download, SlidersHorizontal, X } from 'lucide-react'
 
 import {
   useToast,
@@ -1826,10 +1826,11 @@ export function TransactionsPage() {
                           ? ` · ${t('analytics.category.unspecified')}`
                           : '')}
                     </span>
-                    <button
+                    <Button
+                      variant="ghost"
                       type="button"
                       aria-label={t('common.remove')}
-                      className="ml-0.5 rounded-full px-1 hover:bg-primary/20"
+                      className="ml-0.5 h-5 w-5 rounded-full p-0 hover:bg-primary/20"
                       onClick={() => {
                         setTxFilterApplied((prev) => ({
                           ...prev,
@@ -1847,8 +1848,8 @@ export function TransactionsPage() {
                         clearCategoryUrlParams()
                       }}
                     >
-                      ×
-                    </button>
+                      <X size={14} aria-hidden />
+                    </Button>
                   </span>
                 </div>
               ) : null}
@@ -2120,10 +2121,12 @@ export function TransactionsPage() {
             <div className="space-y-1">
               <Label>{t('shell.filter.category')}</Label>
               <div className="flex items-center gap-2">
-                <button
+                <Button
+                  variant="outline"
+                  aria-haspopup="dialog"
                   type="button"
                   onClick={() => setTxFilterCategoryPickerOpen(true)}
-                  className="flex h-10 flex-1 items-center gap-2 rounded-md border border-input bg-muted px-3 py-2 text-left text-sm shadow-sm transition-colors hover:bg-accent/40"
+                  className="min-w-0 flex-1 gap-2 bg-muted px-3 text-left font-normal shadow-sm"
                 >
                   <span className={`flex-1 truncate ${
                     txFilterDraft.categoryName ? '' : 'text-muted-foreground'
@@ -2134,8 +2137,8 @@ export function TransactionsPage() {
                         : txFilterDraft.categoryName
                       : t('shell.filter.all')}
                   </span>
-                  <span className="text-xs text-muted-foreground opacity-60">▾</span>
-                </button>
+                  <ChevronDown aria-hidden size={16} className="shrink-0 opacity-60" />
+                </Button>
                 {txFilterDraft.categorySyncId ? (
                   <Button
                     variant="ghost"
@@ -2156,28 +2159,41 @@ export function TransactionsPage() {
             </div>
             <div className="space-y-1">
               <Label>{t('shell.filter.tag')}</Label>
-              <select className="w-full rounded-md border bg-background p-2" aria-label={t('tags.filter')}
-                value={txFilterDraft.tagMatch ?? 'any'} onChange={event=>{
-                  const mode=event.target.value as 'any'|'all'|'untagged'
-                  setTxFilterDraft(prev=>({...prev,tagMatch:mode,...(mode==='untagged'?{tagIds:[],tagSyncId:'',tagName:''}:{})}))
-                }}>
-                <option value="any">{t('tags.any')}</option>
-                <option value="all">{t('tags.every')}</option>
-                <option value="untagged">{t('tags.untagged')}</option>
-              </select>
+              <Select
+                value={txFilterDraft.tagMatch ?? 'any'}
+                onValueChange={(mode: 'any' | 'all' | 'untagged') => {
+                  setTxFilterDraft(prev => ({
+                    ...prev,
+                    tagMatch: mode,
+                    ...(mode === 'untagged' ? { tagIds: [], tagSyncId: '', tagName: '' } : {}),
+                  }))
+                }}
+              >
+                <SelectTrigger aria-label={t('tags.filter')}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="any">{t('tags.any')}</SelectItem>
+                  <SelectItem value="all">{t('tags.every')}</SelectItem>
+                  <SelectItem value="untagged">{t('tags.untagged')}</SelectItem>
+                </SelectContent>
+              </Select>
               <div className="flex items-center gap-2">
-                <button
+                <Button
+                  variant="outline"
+                  aria-haspopup="dialog"
                   type="button"
-                  disabled={txFilterDraft.tagMatch==='untagged'} onClick={() => setTxFilterTagPickerOpen(true)}
-                  className="flex h-10 flex-1 items-center gap-2 rounded-md border border-input bg-muted px-3 py-2 text-left text-sm shadow-sm transition-colors hover:bg-accent/40"
+                  disabled={txFilterDraft.tagMatch === 'untagged'}
+                  onClick={() => setTxFilterTagPickerOpen(true)}
+                  className="min-w-0 flex-1 gap-2 bg-muted px-3 text-left font-normal shadow-sm"
                 >
                   <span className={`flex-1 truncate ${
                     txFilterDraft.tagName ? '' : 'text-muted-foreground'
                   }`}>
                     {txFilterDraft.tagName || t('shell.filter.all')}
                   </span>
-                  <span className="text-xs text-muted-foreground opacity-60">▾</span>
-                </button>
+                  <ChevronDown aria-hidden size={16} className="shrink-0 opacity-60" />
+                </Button>
                 {txFilterDraft.tagSyncId || txFilterDraft.tagIds?.length ? (
                   <Button
                     variant="ghost"

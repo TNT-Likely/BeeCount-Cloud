@@ -1,15 +1,28 @@
-import { useMemo, useState, type ChangeEvent } from 'react'
+import { useId, useMemo, useState, type ChangeEvent } from 'react'
+import { ArrowDown, ArrowUp, Check, Ellipsis, Merge, Pencil, Repeat2, Search, Star, Tag, Trash2 } from 'lucide-react'
 
 import {
   Button,
+  Card,
   Dialog,
   DialogContent,
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
   EmptyState,
   Input,
   Label,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  cn,
   useT
 } from '@beecount/ui'
 
@@ -26,6 +39,7 @@ type TagsPanelProps = {
   form: TagForm
   rows: ReadTag[]
   canManage: boolean
+  busy?: boolean
   showCreatorColumn?: boolean
   onPin?: (row: ReadTag) => void
   onMerge?: (row: ReadTag) => void
@@ -44,20 +58,33 @@ type TagsPanelProps = {
   onClickTag?: (tag: ReadTag) => void
 }
 
-/**
- * 标签管理面板。
- *
- * 这一版加了:
- * - "新建标签" 按钮(顶部右上角,以及 EmptyState CTA)
- * - 编辑/新建对话框里的 20 色调色板(`TAG_COLOR_PALETTE`,跟 app 一一对齐)
- * - 前端查重:保存前先用现有 `rows`(workspace tags,已经按用户作用域查回)
- *   检查同名,不让用户走完一圈 server 才报错。server 自身仍然兜底 dedup,
- *   双重保险。
- */
+function TagMetrics({ stats }: { stats: NonNullable<TagsPanelProps['statsById']>[string] }) {
+  const t = useT()
+  return (
+    <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg border border-border/40 bg-background/40 px-3 py-2 font-mono text-xs font-semibold tabular-nums">
+      <span className="flex min-w-0 items-center gap-1.5 text-expense brightness-[0.7] dark:brightness-110">
+        <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-current" />
+        <span className="sr-only">{t('ledgers.col.expense')}</span>
+        <span className="break-all">− {formatAmount(stats.expense)}</span>
+      </span>
+      <span className="flex min-w-0 items-center gap-1.5 text-income brightness-[0.7] dark:brightness-110">
+        <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-current" />
+        <span className="sr-only">{t('ledgers.col.income')}</span>
+        <span className="break-all">+ {formatAmount(stats.income)}</span>
+      </span>
+    </div>
+  )
+}
+
+const formatAmount = new Intl.NumberFormat('zh-CN', {
+  minimumFractionDigits: 2, maximumFractionDigits: 2,
+}).format
+
 export function TagsPanel({
   form,
   rows,
   canManage,
+  busy = false,
   showCreatorColumn = false,
   statsById,
   onFormChange,
@@ -70,6 +97,7 @@ export function TagsPanel({
   onClickTag
 }: TagsPanelProps) {
   const t = useT()
+  const nameId = useId()
   const [open, setOpen] = useState(false)
   const [duplicateError, setDuplicateError] = useState<string | null>(null)
   // #450 同款:保存请求返回前的连点会重复创建 —— 单飞守卫 + 按钮禁用。
@@ -79,7 +107,8 @@ export function TagsPanel({
   const [sort, setSort] = useState('custom')
   const count = (tag: ReadTag) => statsById?.[tag.id]?.count ?? 0
   const unused = (tag: ReadTag) => !count(tag) && !tag.rule_count
-  const visible = rows.filter(row => row.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()) &&
+  const keyword = query.trim().toLocaleLowerCase()
+  const visible = rows.filter(row => row.name.toLocaleLowerCase().includes(keyword) &&
     (filter === 'all' || (filter === 'pinned' && row.pinned) || (filter === 'rules' && row.rule_count) ||
       (filter === 'unused' && unused(row))))
     .sort((a,b) => {
@@ -88,14 +117,12 @@ export function TagsPanel({
       if (sort === 'recent') return (b.last_used ?? '').localeCompare(a.last_used ?? '')
       return Number(!!b.pinned) - Number(!!a.pinned) || (a.sort_order ?? 0) - (b.sort_order ?? 0)
     })
-  const ordered = filter === 'all' && !query && sort === 'custom'
+  const ordered = filter === 'all' && !keyword && sort === 'custom'
   const move = (index: number, by: number) => {
     const ids = visible.map(row => row.id)
     ids.splice(index + by, 0, ...ids.splice(index,1))
     onOrder?.(ids)
   }
-  const fmt = (v: number) =>
-    v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
   // 同名查重:把当前用户已有标签名字小写化收成 Set,提交时 O(1) 查。编辑模
   // 式下排除自己 (form.editingId 对应的行) 以允许"改色不改名"。
@@ -143,75 +170,186 @@ export function TagsPanel({
 
   return (
     <>
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <Input className="min-w-32 flex-1" type="search" aria-label={t('tags.search')}
-          placeholder={t('tags.search')} value={query} onChange={event => setQuery(event.target.value)} />
-        <select className="h-10 rounded-lg border bg-background px-3" aria-label={t('tags.filter')} value={filter}
-          onChange={event => setFilter(event.target.value)}>
-          {['all','pinned','rules','unused'].map(key => <option key={key} value={key}>{t(`tags.${key}`)}</option>)}
-        </select>
-        <select className="h-10 rounded-lg border bg-background px-3" aria-label={t('tags.sort')} value={sort}
-          onChange={event => setSort(event.target.value)}>
-          {['custom','count','recent','name'].map(key => <option key={key} value={key}>{t(`tags.${key}`)}</option>)}
-        </select>
-        {canManage && onClean && <Button variant="outline" disabled={!visible.some(unused)}
-          onClick={() => onClean(visible.filter(unused))}>{t('tags.clean')}</Button>}
-        {onCreate && canManage && <Button onClick={startCreate}>{t('tags.button.create')}</Button>}
+      <div className="mb-4 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+        <div className="relative col-span-2 min-w-32 flex-1">
+          <Search aria-hidden className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+          <Input
+            type="search"
+            aria-label={t('tags.search')}
+            placeholder={t('tags.search')}
+            className="rounded-xl bg-card pl-9"
+            value={query}
+            onChange={event => setQuery(event.target.value)}
+          />
+        </div>
+        <Select value={filter} onValueChange={setFilter}>
+          <SelectTrigger aria-label={t('tags.filter')} className="min-w-0 gap-2 rounded-xl bg-card sm:w-auto sm:min-w-24 [&>span]:truncate">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {['all', 'pinned', 'rules', 'unused'].map(key => (
+              <SelectItem key={key} value={key}>{t(`tags.${key}`)}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select value={sort} onValueChange={setSort}>
+          <SelectTrigger aria-label={t('tags.sort')} className="min-w-0 gap-2 rounded-xl bg-card sm:w-auto sm:min-w-28 [&>span]:truncate">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {['custom', 'count', 'recent', 'name'].map(key => (
+              <SelectItem key={key} value={key}>{t(`tags.${key}`)}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {canManage && onClean && (
+          <Button
+            variant="outline"
+            className="h-auto min-h-10 whitespace-normal rounded-xl bg-card px-3"
+            disabled={busy || !visible.some(unused)}
+            onClick={() => onClean(visible.filter(unused))}
+          >
+            {t('tags.clean')}
+          </Button>
+        )}
+        {onCreate && canManage && (
+          <Button className="h-auto min-h-10 whitespace-normal rounded-xl px-3" disabled={busy} onClick={startCreate}>
+            {t('tags.button.create')}
+          </Button>
+        )}
       </div>
       {rows.length === 0 ? (
         <EmptyState
-          icon={
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none"
-                 stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"
-                 strokeLinejoin="round">
-              <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" />
-              <circle cx="7" cy="7" r="1.5" />
-            </svg>
-          }
+          icon={<Tag aria-hidden size={28} />}
           title={t('tags.empty.title')}
           description={t('tags.empty.desc')}
           action={
             onCreate && canManage ? (
-              <Button onClick={startCreate}>{t('tags.button.create')}</Button>
+              <Button disabled={busy} onClick={startCreate}>{t('tags.button.create')}</Button>
             ) : undefined
           }
         />
+      ) : !visible.length ? (
+        <p className="p-5 text-center text-muted-foreground">{t('tags.noResult')}</p>
       ) : (
-        <div className="divide-y rounded-2xl border bg-card">
-          {!visible.length && <p className="p-5 text-center text-muted-foreground">{t('tags.noResult')}</p>}
-          {visible.map((row,index) => {
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {visible.map((row, index) => {
             const stats = statsById?.[row.id]
+            const color = row.color || '#94a3b8'
             return (
-              <div key={row.id} className="flex items-center gap-2 px-3 py-2">
-                {onPin && <button className="p-2 text-lg text-amber-500" aria-pressed={!!row.pinned}
-                  aria-label={t('tags.pinned') + ' ' + row.name} onClick={() => onPin(row)}>{row.pinned ? '★' : '☆'}</button>}
-                <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => onClickTag?.(row)}>
-                  <span className="h-3 w-3 shrink-0 rounded-full" style={{background: row.color || '#94a3b8'}} />
-                  <span className="min-w-0">
-                    <span className="block truncate font-medium">{row.name}</span>
-                    <span className="block text-xs text-muted-foreground">
-                      {count(row)} {t('tags.count.unit')} · {t('tags.rules')} {row.rule_count ?? 0}
-                      {showCreatorColumn && (row.created_by_email || row.created_by_user_id)}
-                    </span>
+              <Card
+                key={row.id}
+                className={cn(
+                  'relative min-w-0 overflow-hidden rounded-2xl border-border/50 p-4 !shadow-none sm:p-5',
+                  onClickTag && 'transition hover:border-border hover:!shadow-lg motion-safe:hover:-translate-y-0.5'
+                )}
+                style={{
+                  backgroundImage: `radial-gradient(ellipse 60% 125% at 97% 0%, ${color}1a, transparent 85%), linear-gradient(to top, ${color}0a, transparent 50%)`,
+                }}
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    aria-hidden
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-base font-bold shadow-sm"
+                    style={{ backgroundColor: color, color: tagTextColorOn(color) }}
+                  >
+                    #
                   </span>
-                </button>
-                {stats && <div className="hidden gap-6 pr-4 text-right text-sm tabular-nums md:flex">
-                  <span className="w-32 text-expense">− {fmt(stats.expense)}</span>
-                  <span className="w-32 text-income">+ {fmt(stats.income)}</span>
-                </div>}
-                {canManage && <details className="relative">
-                  <summary className="cursor-pointer list-none rounded-lg p-3 hover:bg-muted" aria-label={t('tags.more') + ' ' + row.name}>•••</summary>
-                  <div className="absolute right-0 z-20 grid min-w-36 gap-1 rounded-xl border bg-popover p-2 shadow-lg"
-                    onClick={event => event.currentTarget.parentElement?.removeAttribute('open')}>
-                    <Button variant="ghost" onClick={() => startEdit(row)}>{t('common.edit')}</Button>
-                    {onMerge && rows.length>1 && <Button variant="ghost" onClick={() => onMerge(row)}>{t('tags.merge')}</Button>}
-                    {ordered && onOrder && [-1,1].map(by => <Button key={by} variant="ghost"
-                      disabled={!visible[index+by] || !!visible[index+by].pinned!==!!row.pinned}
-                      onClick={() => move(index,by)}>{t(by===1?'tags.down':'tags.up')}</Button>)}
-                    {onDelete && <Button variant="ghost" className="text-destructive" onClick={() => onDelete(row)}>{t('common.delete')}</Button>}
+                  {/* 名称按钮的点击范围铺满卡片。置顶和菜单独立聚焦，不嵌套交互元素。 */}
+                  {onClickTag ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      title={row.name}
+                      className="h-auto min-w-0 flex-1 justify-start p-0 text-base font-semibold after:absolute after:inset-0 after:rounded-2xl hover:bg-transparent"
+                      onClick={() => onClickTag(row)}
+                    >
+                      <span className="truncate">{row.name}</span>
+                    </Button>
+                  ) : (
+                    <span className="flex-1 truncate text-base font-semibold" title={row.name}>{row.name}</span>
+                  )}
+                  {canManage && (
+                    <div className="relative flex shrink-0 items-center gap-0.5">
+                      {onPin && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 rounded-lg text-muted-foreground aria-pressed:text-amber-500"
+                          disabled={busy}
+                          aria-pressed={!!row.pinned}
+                          aria-label={`${t('tags.pinned')} ${row.name}`}
+                          onClick={() => onPin(row)}
+                        >
+                          <Star aria-hidden size={16} fill={row.pinned ? 'currentColor' : 'none'} />
+                        </Button>
+                      )}
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild disabled={busy}>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8 rounded-lg text-muted-foreground data-[state=open]:bg-muted"
+                            aria-label={`${t('tags.more')} ${row.name}`}
+                          >
+                            <Ellipsis aria-hidden size={18} />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="min-w-36 rounded-xl [&_[role=menuitem]]:gap-2 [&_[role=menuitem]]:rounded-lg [&_[role=menuitem]]:py-2">
+                          <DropdownMenuItem onSelect={() => startEdit(row)}>
+                            <Pencil size={16} aria-hidden />{t('common.edit')}
+                          </DropdownMenuItem>
+                          {onMerge && rows.length > 1 && (
+                            <DropdownMenuItem onSelect={() => onMerge(row)}>
+                              <Merge size={16} aria-hidden />{t('tags.merge')}
+                            </DropdownMenuItem>
+                          )}
+                          {ordered && onOrder && [-1, 1].map(by => {
+                            const next = visible[index + by]
+                            const Icon = by < 0 ? ArrowUp : ArrowDown
+                            return (
+                              <DropdownMenuItem
+                                key={by}
+                                disabled={!next || !!next.pinned !== !!row.pinned}
+                                onSelect={() => move(index, by)}
+                              >
+                                <Icon size={16} aria-hidden />{t(by < 0 ? 'tags.up' : 'tags.down')}
+                              </DropdownMenuItem>
+                            )
+                          })}
+                          {onDelete && (
+                            <>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem className="text-destructive focus:bg-destructive/10 focus:text-destructive" onSelect={() => onDelete(row)}>
+                                <Trash2 size={16} aria-hidden />{t('common.delete')}
+                              </DropdownMenuItem>
+                            </>
+                          )}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  )}
+                </div>
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span>
+                    <span className="mr-1.5 font-mono text-2xl font-bold tabular-nums text-foreground">{count(row)}</span>
+                    {t('tags.count.unit')}
+                  </span>
+                  {!!row.rule_count && (
+                    <span className="inline-flex items-center gap-1">
+                      <Repeat2 aria-hidden size={14} />{t('tags.rules')} {row.rule_count}
+                    </span>
+                  )}
+                </div>
+                {stats && <TagMetrics stats={stats} />}
+                {showCreatorColumn && (
+                  <div className="mt-3 truncate text-xs text-muted-foreground">
+                    {row.created_by_email || row.created_by_user_id || '–'}
                   </div>
-                </details>}
-              </div>
+                )}
+              </Card>
             )
           })}
         </div>
@@ -228,8 +366,9 @@ export function TagsPanel({
           <div className="grid gap-4">
             {/* 名称 */}
             <div className="space-y-1">
-              <Label>{t('tags.table.name')}</Label>
+              <Label htmlFor={nameId}>{t('tags.table.name')}</Label>
               <Input
+                id={nameId}
                 placeholder={t('tags.placeholder.name')}
                 value={form.name}
                 onChange={(event: ChangeEvent<HTMLInputElement>) => {
@@ -251,8 +390,11 @@ export function TagsPanel({
                   const isSelected = form.color.toUpperCase() === hex.toUpperCase()
                   const checkColor = tagTextColorOn(hex)
                   return (
-                    <button
+                    <Button
                       key={hex}
+                      size="icon"
+                      variant="ghost"
+                      aria-pressed={isSelected}
                       type="button"
                       aria-label={hex}
                       title={hex}
@@ -264,22 +406,8 @@ export function TagsPanel({
                       }`}
                       style={{ background: hex }}
                     >
-                      {isSelected ? (
-                        <svg
-                          width="16"
-                          height="16"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke={checkColor}
-                          strokeWidth="3"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden
-                        >
-                          <polyline points="20 6 9 17 4 12" />
-                        </svg>
-                      ) : null}
-                    </button>
+                      {isSelected && <Check aria-hidden size={16} color={checkColor} strokeWidth={3} />}
+                    </Button>
                   )
                 })}
               </div>
@@ -313,7 +441,7 @@ export function TagsPanel({
               {t('dialog.cancel')}
             </Button>
             <Button
-              disabled={!canManage || saving}
+              disabled={!canManage || busy || saving}
               onClick={() => void guard(handleSave)}
             >
               {form.editingId ? t('tags.button.update') : t('tags.button.create')}

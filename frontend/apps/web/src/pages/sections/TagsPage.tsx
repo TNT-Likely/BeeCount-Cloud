@@ -5,13 +5,13 @@ import {
   submitTagCommand,
   type TagCommand, type TagImpact,
   fetchWorkspaceTags,
-
   updateTag,
-  type ReadTag,
   type WorkspaceTag,
-
 } from '@beecount/api-client'
-import { useT, useToast, Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@beecount/ui'
+import {
+  Button, Checkbox, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle,
+  Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, useT, useToast,
+} from '@beecount/ui'
 import {
   TagsPanel,
   tagDefaults,
@@ -146,7 +146,8 @@ export function TagsPage() {
       <TagsPanel
         form={form}
         rows={rows}
-        canManage={!!activeLedgerId && !busy}
+        canManage={!!activeLedgerId}
+        busy={busy}
         onPin={row => void submit({action:'pin',ids:[row.id],pinned:!row.pinned,operation_id:newOperationId()})}
         onMerge={row => start({action:'merge',ids:[row.id]})}
         onClean={items => start({action:'clean',ids:items.map(row=>row.id)})}
@@ -172,18 +173,38 @@ export function TagsPage() {
       {draft && <Dialog open onOpenChange={open => {if(!busy && !open) start(null)}}>
         <DialogContent>
           <DialogHeader><DialogTitle>{label}</DialogTitle></DialogHeader>
-          <div className="max-h-[55vh] space-y-3 overflow-y-auto">
-            {draft.action === 'clean' && !impact ? eligible.map(row =>
-              <label key={row.id} className="flex items-center gap-3 p-1">
-                <input type="checkbox" checked={draft.ids.includes(row.id)} disabled={busy}
-                  onChange={event => start({...draft,ids:event.target.checked?[...draft.ids,row.id]:draft.ids.filter(id=>id!==row.id)})}/>
-                {row.name}
-              </label>) : <p>{draft.ids.map(name).join(' · ')} {draft.target && ' → ' + name(draft.target)}</p>}
-            {draft.action === 'merge' && !impact && <select aria-label={t('tags.target')} className="w-full rounded-lg border bg-background p-2"
-              disabled={busy} value={draft.target ?? ''} onChange={event=>start({...draft,target:event.target.value})}>
-              <option value="">{t('tags.target')}</option>
-              {rows.filter(row=>!draft.ids.includes(row.id)).map(row=><option value={row.id} key={row.id}>{row.name}</option>)}
-            </select>}
+          <div className="-mx-1 max-h-[55vh] min-w-0 space-y-3 overflow-y-auto p-1">
+            {draft.action === 'clean' && !impact ? eligible.map(row => (
+              <Label key={row.id} className="flex cursor-pointer items-center gap-3 rounded-md p-2 hover:bg-muted">
+                <Checkbox
+                  checked={draft.ids.includes(row.id)}
+                  disabled={busy}
+                  onChange={event => start({
+                    ...draft,
+                    ids: event.target.checked
+                      ? [...draft.ids, row.id]
+                      : draft.ids.filter(id => id !== row.id),
+                  })}
+                />
+                <span className="break-all">{row.name}</span>
+              </Label>
+            )) : <p className="break-words">{draft.ids.map(name).join(' · ')} {draft.target && ' → ' + name(draft.target)}</p>}
+            {draft.action === 'merge' && !impact && (
+              <Select
+                disabled={busy}
+                value={draft.target ?? ''}
+                onValueChange={target => start({ ...draft, target })}
+              >
+                <SelectTrigger aria-label={t('tags.target')} className="[&>span]:truncate">
+                  <SelectValue placeholder={t('tags.target')} />
+                </SelectTrigger>
+                <SelectContent className="max-w-[var(--radix-select-trigger-width)]">
+                  {rows.filter(row => !draft.ids.includes(row.id)).map(row => (
+                    <SelectItem key={row.id} value={row.id} className="break-all">{row.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
             {impact && draft.action !== 'order' && <>
               {draft.action==='delete' && <p className="text-destructive">{t('tags.unlink')}</p>}
               <p>{impact.transactions} {t('tags.count.unit')} · {t('tags.rules')} {impact.schedules.length} · {t('tags.dupes')} {impact.duplicates}</p>
