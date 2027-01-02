@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+import json
+
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -208,3 +210,51 @@ def test_owner_remove_editor():
     r = client.get("/api/v1/sync/ledgers", headers=_auth(editor_token, "d2"))
     assert r.status_code == 200
     assert all(lg["ledger_id"] != "shared4" for lg in r.json())
+
+
+def test_editor_tag_link_survives_note_edits_and_respects_owner_and_clear():
+    from sqlalchemy import select
+
+    from src.models import ReadTxProjection, SyncChange
+
+    client = _make_client()
+    try:
+        owner = _auth(_register(client, "owner-tags@e2e.test", "owner")[0], "owner")
+        editor = _auth(_register(client, "editor-tags@e2e.test", "editor")[0], "editor")
+
+        def post(path, headers, **values):
+            response = client.post("/api/v1/" + path, headers=headers, json=values)
+            assert response.status_code in (200, 201), response.text
+            return response.json()
+
+        def make_tag(book, headers):
+            post("write/ledgers", headers, ledger_id=book, ledger_name=book)
+            return post(f"write/ledgers/{book}/tags", headers, base_change_id=0, name="通勤")["entity_id"]
+
+        shared_tag = make_tag("shared", owner)
+        personal_tag = make_tag("personal", editor)
+        invite = post("ledgers/shared/invites", owner, role="editor", expires_in_hours=24)
+        post("invites/" + invite["code"] + "/accept", editor)
+        tx = post("write/ledgers/shared/transactions", editor, base_change_id=0, amount=10,
+                  happened_at="2026-12-29T02:30:00Z", category_name="交通",
+                  tags=["通勤"], tag_ids=[shared_tag])["entity_id"]
+
+        def update(expected_ids, status=200, **fields):
+            response = client.patch(f"/api/v1/write/ledgers/shared/transactions/{tx}",
+                                    headers=editor, json={"base_change_id": 0, **fields})
+            assert response.status_code == status, response.text
+            with next(app.dependency_overrides[get_db]()) as db:
+                stored = db.scalar(select(ReadTxProjection).where(ReadTxProjection.sync_id == tx))
+                latest = db.scalar(select(SyncChange).where(SyncChange.entity_sync_id == tx)
+                                   .order_by(SyncChange.change_id.desc()))
+                assert latest.payload_json["tagIds"] == expected_ids
+                assert json.loads(stored.tag_sync_ids_json or "[]") == expected_ids
+
+        update([shared_tag], note="只改备注")
+        update([shared_tag], tags=["通勤"], note="兼容旧版全局编辑")
+        update([shared_tag], status=400, tags=["通勤"], tag_ids=[personal_tag])
+        update([], tags=["新的名称"])
+        update([shared_tag], tags=["通勤"], tag_ids=[shared_tag])
+        update([], tags=[], tag_ids=[])
+    finally:
+        app.dependency_overrides.clear()

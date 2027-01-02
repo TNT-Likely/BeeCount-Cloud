@@ -626,3 +626,103 @@ def _iter_sse(resp):
         except json.JSONDecodeError:
             parsed = {"raw": data}
         yield {"event": event, "data": parsed}
+
+
+def _import_csv(client, token, ledger_id, csv_bytes, **options):
+    headers = {"Authorization": f"Bearer {token}"}
+    uploaded = client.post(
+        "/api/v1/import/upload",
+        files={"file": ("test.csv", csv_bytes, "text/csv")},
+        data={"target_ledger_id": ledger_id, "tz_offset_minutes": 480},
+        headers=headers,
+    )
+    assert uploaded.status_code == 200
+    summary = uploaded.json()
+    url = f"/api/v1/import/{summary['import_token']}"
+    if options:
+        summary = client.post(f"{url}/preview", headers=headers, json=options).json()
+    response = client.post(f"{url}/execute", headers=headers)
+    events = list(_iter_sse(response))
+    assert events[-1]["event"] == "complete", events[-1]
+    complete = events[-1]["data"]
+    assert complete["skipped_count"] == summary["stats"]["skipped_dedup"]
+    assert complete["created_tx_count"] + complete["skipped_count"] == summary["stats"]["total_rows"]
+    return summary, complete["created_tx_count"]
+
+
+def test_preview_matches_execution_for_same_second_reimports_and_insert_all():
+    client = _make_client()
+    try:
+        token = _login(client)
+        ledger_id = _make_ledger(client, token)
+        header = "Type,Category,Subcategory,Amount,Currency,Account,From Account,To Account,Note,Time,Tags,Attachments"
+        row = "Expense,餐饮,午餐,35.00,CNY,卡A,,,食堂,2026-12-29 12:30:00,通勤,"
+        distinct = [
+            row, row.replace("卡A", "卡B"), row.replace("食堂", "快餐"),
+            row.replace("午餐", "晚餐"), row.replace("CNY", "USD"), row.replace("通勤", "周末"),
+            "Transfer,,,35.00,CNY,,卡A,卡B,,2026-12-29 12:30:00,,",
+            "Transfer,,,35.00,CNY,,卡B,卡A,,2026-12-29 12:30:00,,",
+        ]
+        contents = "\n".join([header, *distinct, row.replace("35.00", "35"), row.replace("35.00", "35.0")]).encode()
+        preview, created = _import_csv(client, token, ledger_id, contents)
+        assert preview["stats"]["skipped_dedup"] == 2
+        assert created == len(distinct)
+        listing = client.get("/api/v1/read/workspace/transactions", headers={"Authorization": f"Bearer {token}"})
+        tagged = [item for item in listing.json()["items"] if item["tags_list"]]
+        assert len(tagged) == 6
+        assert all(len(item["tag_ids"]) == 1 for item in tagged)
+        _, created = _import_csv(client, token, ledger_id, contents)
+        assert created == 0
+        _, created = _import_csv(client, token, ledger_id, contents, dedup_strategy="insert_all")
+        assert created == len(distinct) + 2
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("lang", ["zh-CN", "zh-TW", "en"])
+def test_auto_mapping_round_trip_from_web_export(lang):
+    import csv
+
+    client = _make_client()
+    try:
+        token = _login(client)
+        headers = {"Authorization": f"Bearer {token}"}
+        source = _make_ledger(client, token)
+        target = client.post("/api/v1/write/ledgers", json={"ledger_name": "新账本"}, headers=headers).json()["entity_id"]
+        seed = (
+            "Type,Category,Subcategory,Amount,Currency,Account,From Account,To Account,Note,Time,Tags,Attachments\n"
+            "Expense,餐饮,午餐,35.00,USD,卡A,,,食堂,2026-12-29 12:30:00,工作,\n"
+            "Transfer,,,10.50,CNY,,卡A,卡B,,2026-12-30 11:30:00,,\n"
+        )
+
+        def export(book):
+            return client.get(
+                "/api/v1/read/workspace/transactions.csv", headers=headers,
+                params={"ledger_id": book, "lang": lang, "tz_offset_minutes": 480},
+            ).content
+
+        _import_csv(client, token, source, seed.encode())
+        original = export(source)
+        rows = list(csv.reader(io.StringIO(original.decode("utf-8-sig"))))
+        assert rows[2][1:5] == ["餐饮", "午餐", "35.00", "USD"]
+        assert rows[1][6:8] == ["卡A", "卡B"]
+        preview, count = _import_csv(client, token, target, original)
+        assert count == 2
+        assert preview["sample_transactions"][1]["currency_code"] == "USD"
+        assert export(target) == original
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_duplicate_keys_compare_instants_and_default_to_ledger_currency():
+    from src.services.import_data.dedup import duplicate_indices
+    from src.services.import_data.schema import ImportTransaction
+
+    tx = ImportTransaction(tx_type="expense", amount=Decimal("28.50"),
+                           happened_at=datetime.fromisoformat("2026-09-01T12:00:00+08:00"))
+    stored = {"type": "expense", "amount": 28.5, "currencyCode": "EUR",
+              "happenedAt": "2026-09-01T04:00:00+00:00"}
+    snapshot = {"currency": "EUR", "items": [stored]}
+    assert duplicate_indices(snapshot, [tx], "skip_duplicates", []) == {0}
+    tx.currency_code = "CNY"
+    assert not duplicate_indices(snapshot, [tx], "skip_duplicates", [])

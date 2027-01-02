@@ -104,7 +104,7 @@ def compute_stats(
     existing_account_names: set[str],
     existing_category_names: set[tuple[str, str]],  # (name, kind)
     existing_tag_names: set[str],
-    existing_dedup_keys: set[tuple[str, str, str]],  # (type, amount-str, happened_at-iso)
+    skipped_dedup: int,
     extra_tag_names: list[str] | None = None,
 ) -> ImportStats:
     by_type = CountByType()
@@ -118,7 +118,6 @@ def compute_stats(
     matched_categories_keyed: set[tuple[str, str]] = set()
     new_tags: set[str] = set()
     matched_tags: set[str] = set()
-    skipped_dedup = 0
 
     # extra tags(auto-import / 文件名 tag)— stats 上算成"新建"如果不存在
     extras = list(extra_tag_names or [])
@@ -167,14 +166,6 @@ def compute_stats(
                 matched_tags.add(tag)
             else:
                 new_tags.add(tag)
-        # dedup 预扫
-        dedup_key = (
-            tx.tx_type,
-            f"{tx.amount}",
-            tx.happened_at.isoformat(),
-        )
-        if dedup_key in existing_dedup_keys:
-            skipped_dedup += 1
 
     # extra tag names(auto-import / file-stamp)
     for tag in extras:
@@ -207,10 +198,10 @@ def compute_stats(
     )
 
 
-def build_existing_sets(snapshot: dict) -> tuple[set[str], set[tuple[str, str]], set[str], set[tuple[str, str, str]]]:
-    """从 ledger snapshot 提取 existing names / dedup keys。
+def build_existing_sets(snapshot: dict) -> tuple[set[str], set[tuple[str, str]], set[str]]:
+    """从 ledger snapshot 提取 existing names。
 
-    返回 (account_names, category_keys, tag_names, dedup_keys)。
+    返回 (account_names, category_keys, tag_names)。
     """
     account_names: set[str] = set()
     for acc in snapshot.get("accounts", []) or []:
@@ -231,14 +222,4 @@ def build_existing_sets(snapshot: dict) -> tuple[set[str], set[tuple[str, str]],
             n = (tag.get("name") or "").strip()
             if n:
                 tag_names.add(n)
-    dedup_keys: set[tuple[str, str, str]] = set()
-    for tx in snapshot.get("items", []) or []:
-        if not isinstance(tx, dict):
-            continue
-        t = (tx.get("type") or "").strip()
-        amt = tx.get("amount")
-        when = (tx.get("happenedAt") or "").strip()
-        if not t or amt is None or not when:
-            continue
-        dedup_keys.add((t, f"{amt}", when))
-    return account_names, category_keys, tag_names, dedup_keys
+    return account_names, category_keys, tag_names

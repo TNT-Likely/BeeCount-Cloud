@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate as useNavigateRR, useSearchParams } from 'react-router-dom'
 
+import { editTagFields, transactionTagFields } from '../../lib/transactionTags'
 import { routePath, type AppRoute } from '../../state/router'
 
 import { usePageCache } from '../../context/PageDataCacheContext'
@@ -1325,21 +1326,11 @@ export function TransactionsPage() {
           .filter((row) => row.name.trim())
           .map((row) => [`${row.kind}:${row.name.trim().toLowerCase()}`, row.id] as const)
       )
-      const tagByName = new Map(
-        txWriteTags
-          .filter((row) => row.name.trim())
-          .map((row) => [row.name.trim().toLowerCase(), row.id] as const)
-      )
-
       const accountName = txForm.account_name.trim()
       const fromAccountName = txForm.from_account_name.trim()
       const toAccountName = txForm.to_account_name.trim()
       const categoryName = txForm.category_name.trim()
       const categoryKind = txForm.category_kind
-      const txTagIds = txForm.tags
-        .map((value) => tagByName.get(value.trim().toLowerCase()))
-        .filter((value): value is string => Boolean(value))
-
       // v30 多币种:共享 helper(手动 override > 自动源;编辑模式币种未变
       // 返回 null 不发字段 —— 金额变化由 server L14 按隐含汇率联动,避免
       // 「只改备注被今日汇率重算」的快照漂移;改回本位币显式发 base+amount)。
@@ -1380,8 +1371,7 @@ export function TransactionsPage() {
         from_account_id: isTransfer ? accountByName.get(fromAccountName.toLowerCase()) || null : null,
         to_account_name: isTransfer ? toAccountName || null : null,
         to_account_id: isTransfer ? accountByName.get(toAccountName.toLowerCase()) || null : null,
-        tags: txForm.tags.length > 0 ? txForm.tags : null,
-        tag_ids: txTagIds.length > 0 ? txTagIds : null,
+        ...transactionTagFields(txForm.tags, txWriteTags, txForm.originalTags),
         attachments,
         // §三 标记按 type 条件落库:转账两者都 false;收入只允许 stats;支出两者都允许。
         exclude_from_stats: isTransfer ? false : txForm.exclude_from_stats,
@@ -1946,13 +1936,7 @@ export function TransactionsPage() {
                     original_currency: (tx.currency_code || '').toUpperCase() === txWriteLedgerCurrency
                       ? ''
                       : (tx.currency_code || '').toUpperCase(),
-                    tags:
-                      tx.tags_list && tx.tags_list.length > 0
-                        ? tx.tags_list
-                        : (tx.tags || '')
-                            .split(',')
-                            .map((value) => value.trim())
-                            .filter((value) => value.length > 0),
+                    ...editTagFields(tx),
                     attachments: normalizeAttachmentRefs(tx.attachments),
                     exclude_from_stats: Boolean(tx.exclude_from_stats),
                     exclude_from_budget: Boolean(tx.exclude_from_budget)

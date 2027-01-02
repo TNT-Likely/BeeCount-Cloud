@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 import re
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -8,8 +7,6 @@ from uuid import uuid4
 
 from .services.category_icon import ensure_material_category_icon
 from .transaction_normalization import normalize_transaction_accounts
-
-logger = logging.getLogger(__name__)
 
 
 def _new_sync_id(prefix: str) -> str:
@@ -428,32 +425,21 @@ def update_transaction(snapshot: dict, tx_id: str, payload: dict) -> dict:
             else:
                 item[snapshot_key] = str(value)
     if "tags" in payload or "tag_ids" in payload:
-        raw_tags = payload.get("tags")
-        normalized = _normalize_tx_tags(raw_tags)
-        logger.info(
-            "update_transaction.tags tx_id=%s raw=%r normalized=%r",
-            tx_id, raw_tags, normalized,
-        )
+        previous = _normalize_tx_tags(item.get("tags"))
+        normalized = _normalize_tx_tags(payload.get("tags"))
         if normalized is None:
             item.pop("tags", None)
         else:
             item["tags"] = normalized
-    else:
-        logger.info("update_transaction.tags tx_id=%s 'tags' key NOT in payload", tx_id)
-    if "tag_ids" in payload or "tags" in payload:
-        raw = payload.get("tag_ids")
-        if isinstance(raw, list):
-            tag_ids: list[str] = []
-            for value in raw:
-                text = str(value).strip()
-                if text and text not in tag_ids:
-                    tag_ids.append(text)
-            if tag_ids:
-                item["tagIds"] = tag_ids
+        # 旧版 Web 修改备注时会原样回传标签名，省略 ID。只有名称没变
+        # 且未显式提交 ID 时才保留原关联，变更或清空不能沿用旧 ID。
+        if "tag_ids" in payload or not normalized or previous != normalized:
+            raw_ids = payload.get("tag_ids") or []
+            ids = list(dict.fromkeys(value.strip() for value in raw_ids if value.strip()))
+            if ids:
+                item["tagIds"] = ids
             else:
                 item.pop("tagIds", None)
-        elif raw is None:
-            item.pop("tagIds", None)
     if "attachments" in payload:
         attachments = payload.get("attachments")
         if isinstance(attachments, list):
