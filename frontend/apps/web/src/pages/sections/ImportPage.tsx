@@ -108,6 +108,8 @@ export function ImportPage() {
     [summary, token, toast, t],
   )
 
+  const pendingCount = summary ? summary.stats.total_rows - summary.stats.skipped_dedup : 0
+
   const handleExecute = () => {
     if (!summary) return
     if (!summary.target_ledger_id) {
@@ -281,10 +283,11 @@ export function ImportPage() {
                   phase === 'uploading' ||
                   phase === 'executing' ||
                   !summary.target_ledger_id ||
+                  pendingCount === 0 ||
                   summary.stats.parse_errors_total > 0
                 }
               >
-                {t('import.exec.button', { count: summary.stats.total_rows })}
+                {t('import.exec.button', { count: pendingCount })}
               </Button>
             </div>
           </div>

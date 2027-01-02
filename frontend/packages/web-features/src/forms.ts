@@ -14,6 +14,7 @@ export type TxForm = {
   from_account_name: string
   to_account_name: string
   tags: string[]
+  originalTags?: string[]
   attachments: AttachmentRef[]
   /** 交易币种(v30 多币种):'' = 跟随账户/账本本位币;显式值 = 用户手选。
    *  选了币种后账户下拉按该币种过滤(币种优先联动)。 */

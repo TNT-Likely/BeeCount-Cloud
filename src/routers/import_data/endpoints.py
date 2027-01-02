@@ -42,6 +42,7 @@ from ...services.import_data import (
     parse_excel_bytes,
 )
 from ...services.import_data.cache import save_token_data, update_token
+from ...services.import_data.dedup import duplicate_indices
 from ...services.import_data.stats import build_existing_sets, compute_stats
 from ...snapshot_mutator import (
     create_account,
@@ -419,7 +420,8 @@ async def _do_execute(
     snapshot = snapshot_builder.build(db, ledger)
     prev = _deep_copy_snapshot(snapshot)
 
-    existing_account_names, existing_category_keys, existing_tag_names, existing_dedup = build_existing_sets(snapshot)
+    existing_account_names, existing_category_keys, existing_tag_names = build_existing_sets(snapshot)
+    duplicates = duplicate_indices(snapshot, txs, dedup_strategy, auto_tags)
 
     actor_payload_base = _payload_with_actor({}, _user_stub(user_id))
 
@@ -492,6 +494,12 @@ async def _do_execute(
                 {"stage": "tags", "done": i, "total": len(all_tag_names)},
             )
 
+        # 新建和已有标签均来自账本所有者。历史同名冲突时不能猜 ID。
+        tag_ids: dict[str, str | None] = {}
+        for tag in snapshot.get("tags") or []:
+            name = (tag.get("name") or "").strip()
+            tag_ids[name] = tag.get("syncId") if name not in tag_ids else None
+
         # 4. transactions
         # 建立分类 (name, kind, parent_name) -> syncId 索引，让导入的交易同步带出
         # category_id（包括直接记在父分类和二级子分类的混合导入场景）。
@@ -511,14 +519,10 @@ async def _do_execute(
         skipped = 0
         total = len(txs)
         last_progress_emit = 0
-        # 计算 dedup keys(包括即将插入的,防止文件内自身有重复)
-        seen_keys = set(existing_dedup)
         for idx, tx in enumerate(txs, 1):
-            dedup_key = (tx.tx_type, f"{tx.amount}", tx.happened_at.isoformat())
-            if dedup_strategy == "skip_duplicates" and dedup_key in seen_keys:
+            if idx - 1 in duplicates:
                 skipped += 1
             else:
-                seen_keys.add(dedup_key)
                 resolved_cat_id: str | None = None
                 if tx.tx_type != "transfer" and tx.category_name:
                     ckind = tx.tx_type
@@ -530,6 +534,9 @@ async def _do_execute(
                 tx_payload = _build_tx_payload(
                     tx, auto_tags, actor_payload_base, category_id=resolved_cat_id
                 )
+                names = tx_payload.get("tags")
+                if names and all(tag_ids.get(name) for name in names):
+                    tx_payload["tag_ids"] = [tag_ids[name] for name in names]
                 try:
                     snapshot, _ = create_transaction(snapshot, tx_payload)
                 except (KeyError, ValueError, PermissionError) as exc:
@@ -718,21 +725,12 @@ def _build_summary(
     """跑一次 transform + stats 计算并打包。"""
     txs, errors, warnings = apply_mapping(rows=data.rows, mapping=mapping)
 
+    snapshot: dict = {}
     if target_ledger_ext_id:
-        try:
-            ledger = _resolve_target_ledger(db, current_user, target_ledger_ext_id)
-            snapshot = snapshot_builder.build(db, ledger)
-            existing_acc, existing_cat, existing_tag, existing_dedup = build_existing_sets(snapshot)
-        except HTTPException:
-            existing_acc = set()
-            existing_cat = set()
-            existing_tag = set()
-            existing_dedup = set()
-    else:
-        existing_acc = set()
-        existing_cat = set()
-        existing_tag = set()
-        existing_dedup = set()
+        ledger = _resolve_target_ledger(db, current_user, target_ledger_ext_id)
+        snapshot = snapshot_builder.build(db, ledger)
+    existing_acc, existing_cat, existing_tag = build_existing_sets(snapshot)
+    duplicates = duplicate_indices(snapshot, txs, dedup_strategy, auto_tag_names)
 
     stats = compute_stats(
         txs=txs,
@@ -741,7 +739,7 @@ def _build_summary(
         existing_account_names=existing_acc,
         existing_category_names=existing_cat,
         existing_tag_names=existing_tag,
-        existing_dedup_keys=existing_dedup,
+        skipped_dedup=len(duplicates),
         extra_tag_names=auto_tag_names,
     )
 
@@ -774,6 +772,7 @@ def _tx_to_payload(tx) -> dict:
     return {
         "tx_type": tx.tx_type,
         "amount": str(tx.amount),
+        "currency_code": tx.currency_code,
         "happened_at": tx.happened_at.isoformat(),
         "note": tx.note,
         "category_name": tx.category_name,

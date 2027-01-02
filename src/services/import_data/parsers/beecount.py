@@ -1,8 +1,8 @@
 """BeeCount 自家格式解析 —— 跟 web 导出 / mobile 导出严格对齐。
 
-格式见 .docs/web-csv-export-design.md §3 字段表。11 列本地化表头:
+格式见 .docs/web-csv-export-design.md §3 字段表。兼容旧版 11 列和带币种的 12 列本地化表头:
 
-    type,category,subcategory,amount,account,from_account,to_account,note,time,tags,attachments
+    type,category,subcategory,amount,currency,account,from_account,to_account,note,time,tags,attachments
 
 英文 / 中文 / 繁中 表头都识别。Type 列也按语言本地化(收入/支出/转账)。
 """
@@ -17,7 +17,8 @@ from ..schema import ImportFieldMapping
 _HEADER_ALIASES = {
     "tx_type": {"type", "类型", "類型"},
     "category": {"category", "分类", "分類"},
-    "subcategory": {"subcategory", "子分类", "子分類"},
+    "subcategory": {"subcategory", "二级分类", "二級分類", "子分类", "子分類"},
+    "currency": {"currency", "币种", "幣種"},
     "amount": {"amount", "金额", "金額"},
     "account": {"account", "账户", "帳戶"},
     "from_account": {"from_account", "from account", "转出账户", "轉出帳戶"},
@@ -48,7 +49,9 @@ class BeeCountParser:
         """判断是否为 BeeCount 导出格式 —— 11 列里至少能识别 8 个。
         sample_lower 已经 .lower()。"""
         score = 0
-        for aliases in _HEADER_ALIASES.values():
+        for field, aliases in _HEADER_ALIASES.items():
+            if field == "currency":  # 新增可选列不改变外部账单的格式识别阈值
+                continue
             for a in aliases:
                 if a.lower() in sample_lower:
                     score += 1
@@ -75,6 +78,7 @@ class BeeCountParser:
         return ImportFieldMapping(
             tx_type=type_col,
             amount=amount_col,
+            currency=_column_for(headers, _HEADER_ALIASES["currency"]),
             happened_at=time_col,
             category_name=cat_col,
             subcategory_name=sub_col,

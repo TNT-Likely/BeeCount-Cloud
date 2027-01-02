@@ -77,6 +77,7 @@ export type ImportStats = {
 export type ImportTransactionSample = {
   tx_type: 'expense' | 'income' | 'transfer'
   amount: string
+  currency_code?: string | null
   happened_at: string
   note: string | null
   category_name: string | null

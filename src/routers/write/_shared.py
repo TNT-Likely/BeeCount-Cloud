@@ -51,6 +51,7 @@ from ...models import (
     User,
     UserAccountProjection,
     UserCategoryProjection,
+    UserTagProjection,
 )
 from ...schemas import (
     WriteAccountCreateRequest,
@@ -1241,7 +1242,7 @@ def _validate_shared_ledger_tx_references(
     payload: dict[str, Any],
 ) -> None:
     """共享账本写交易防御性校验:非 Owner 成员传入的 account_id / from_account_id
-    / to_account_id / category_id 必须归属账本 Owner 的字典,防止 Editor 将个人
+    / to_account_id / category_id / tag_ids 必须归属账本 Owner 的字典,防止 Editor 将个人
     账户或分类 ID 写入 Owner 的共享账本。
     """
     if current_user.id == ledger.user_id:
@@ -1271,6 +1272,20 @@ def _validate_shared_ledger_tx_references(
                         "ledger owner's accounts"
                     ),
                 )
+
+    tag_ids = {sid.strip() for sid in payload.get("tag_ids") or [] if sid.strip()}
+    if tag_ids:
+        owned = set(db.scalars(
+            select(UserTagProjection.sync_id).where(
+                UserTagProjection.user_id == ledger.user_id,
+                UserTagProjection.sync_id.in_(tag_ids),
+            )
+        ))
+        if owned != tag_ids:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="write validation failed: tag_ids must belong to ledger owner's tags",
+            )
 
     raw_cat = payload.get("category_id")
     if isinstance(raw_cat, str) and raw_cat.strip():

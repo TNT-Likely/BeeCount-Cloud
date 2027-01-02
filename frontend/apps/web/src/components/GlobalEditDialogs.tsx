@@ -39,6 +39,7 @@ import {
   filterTransactionAccounts,
   isSharedEditorLedger,
 } from '../lib/shared-ledger-mappers'
+import { editTagFields, transactionTagFields } from '../lib/transactionTags'
 import { onOpenEditCategory, onOpenEditTx, onOpenNewTx } from '../lib/txDialogEvents'
 
 /**
@@ -120,6 +121,7 @@ export function GlobalEditDialogs() {
     async (ledgerId: string) => {
       if (!ledgerId) return
       setRefsLoading(true)
+      setEditTxTags([])
       try {
         const targetLedger = ledgers.find((l) => l.ledger_id === ledgerId)
         if (isSharedEditorLedger(targetLedger)) {
@@ -172,13 +174,7 @@ export function GlobalEditDialogs() {
         account_name: tx.account_name || '',
         from_account_name: tx.from_account_name || '',
         to_account_name: tx.to_account_name || '',
-        tags:
-          tx.tags_list && tx.tags_list.length > 0
-            ? tx.tags_list
-            : (tx.tags || '')
-                .split(',')
-                .map((s) => s.trim())
-                .filter((s) => s.length > 0),
+        ...editTagFields(tx),
         attachments: Array.isArray(tx.attachments) ? tx.attachments : [],
         exclude_from_stats: Boolean(tx.exclude_from_stats),
         exclude_from_budget: Boolean(tx.exclude_from_budget),
@@ -324,7 +320,7 @@ export function GlobalEditDialogs() {
         editTxForm.tx_type === 'transfer'
           ? editTxForm.to_account_name.trim()
           : null,
-      tags: editTxForm.tags.filter((s) => s.length > 0),
+      ...transactionTagFields(editTxForm.tags, editTxTags, editTxForm.originalTags),
       attachments,
       // §三 标记按 type 条件落库:转账两者都置 false;收入只允许 stats;支出两者都允许。
       exclude_from_stats:
@@ -359,6 +355,7 @@ export function GlobalEditDialogs() {
     editTxForm,
     editTxCategories,
     editTxAccounts,
+    editTxTags,
     ledgers,
     token,
     retryOnConflict,
