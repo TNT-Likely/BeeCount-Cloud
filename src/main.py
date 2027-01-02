@@ -27,6 +27,7 @@ from .routers import admin, attachments, auth, devices, pats, profile, read, rec
 from .routers import admin_backup, mcp_calls, notifications, two_factor
 from .routers import ai as ai_router
 from .routers import import_data as import_router
+from .routers import reconciliations
 from .routers import invites as invites_router
 from .routers import members as members_router
 from .routers import member_stats as member_stats_router
@@ -213,6 +214,7 @@ app.include_router(
     prefix=f"{settings.api_prefix}/admin/backup",
     tags=["admin-backup"],
 )
+app.include_router(reconciliations.router, prefix=f"{settings.api_prefix}/reconciliations", tags=["reconciliations"])
 app.include_router(read.router, prefix=f"{settings.api_prefix}/read", tags=["read"])
 app.include_router(write.router, prefix=f"{settings.api_prefix}/write", tags=["write"])
 app.include_router(attachments.router, prefix=f"{settings.api_prefix}/attachments", tags=["attachments"])
