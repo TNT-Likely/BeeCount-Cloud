@@ -81,6 +81,8 @@ UNPOSTED = {
 
 
 def fail(code: str, status: int = 422, **context: Any) -> NoReturn:
+    if context.get("line"):
+        context["raw"] = str(context["line"])
     raise HTTPException(status, detail={"error_code": code, **context})
 
 

@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { reconciliationApi, type WorkspaceAccount } from '@beecount/api-client'
 
 import type { AttachmentRef } from '@beecount/api-client'
 import type {
@@ -89,7 +91,20 @@ export function AccountDetailDialog({
   resolveAttachmentPreviewUrl,
 }: Props) {
   const t = useT()
-  const { profileMe } = useAuth()
+  const { profileMe, token, sessionUserId } = useAuth()
+  const navigate = useNavigate()
+  const [available, setAvailable] = useState('')
+  const owner = (account as WorkspaceAccount | null)?.created_by_user_id
+  useEffect(() => {
+    setAvailable('')
+    if (account?.account_type !== 'bank_card' || account.currency !== 'CNY' ||
+        (owner && sessionUserId && owner !== sessionUserId)) return
+    let active = true
+    void reconciliationApi(token).options().then(options => {
+      if (active && options.accounts.some(c => c.id === account.id)) setAvailable(account.id)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [account?.id, account?.account_type, account?.currency, owner, sessionUserId, token])
   const noteDisplayMode = profileMe?.appearance?.note_display_mode ?? 'category'
   const showTransactionTime = useShowTransactionTime()
   const [breakdownOpen, setBreakdownOpen] = useState(false)
@@ -173,7 +188,11 @@ export function AccountDetailDialog({
 
             {/* 信用卡 / 银行卡专属信息:bank_name / 卡号末 4 / 信用额度 /
                 账单日 / 还款日 + 倒计时。普通账户类型不渲染。 */}
-            <AccountCardInfo account={account} hasStatementHero={Boolean(isCreditCard && creditStatement)} t={t} />
+            <AccountCardInfo account={account} hasStatementHero={Boolean(isCreditCard && creditStatement)} t={t}
+              onReconcile={available && available === account.id ? () => {
+                onClose()
+                navigate('/app/accounts/reconcile', { state: { card: account.id, scope } })
+              } : undefined} />
 
             <div className="min-h-0 flex-1 overflow-y-auto">
               <TransactionList
@@ -617,12 +636,14 @@ function AccountStatsHeader({
  *   - 其它账户类型(cash / alipay / etc):整块不渲染
  */
 function AccountCardInfo({
+  onReconcile,
   account,
   hasStatementHero,
   t,
 }: {
   account: AccountWithStats
   hasStatementHero: boolean
+  onReconcile?: () => void
   t: (key: string, params?: Record<string, string | number>) => string
 }) {
   const accountType = account.account_type || ''
@@ -644,7 +665,7 @@ function AccountCardInfo({
       ? Math.min(100, Math.max(0, (ccAmounts.debt / creditLimit) * 100))
       : null
 
-  const showBankHeader = !hasStatementHero && Boolean(bankName || cardLastFour)
+  const showBankHeader = !hasStatementHero && Boolean(bankName || cardLastFour || onReconcile)
   const hasCreditMetrics =
     isCreditCard &&
     ((creditLimit !== null && creditLimit !== undefined) || Boolean(billingDay) || Boolean(paymentDueDay))
@@ -668,6 +689,12 @@ function AccountCardInfo({
               •••• {cardLastFour}
             </span>
           ) : null}
+          {onReconcile && (
+            <button type="button" onClick={onReconcile}
+              className="ml-auto rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium hover:bg-primary/10">
+              {t('recon.title')}
+            </button>
+          )}
         </div>
       ) : null}
 

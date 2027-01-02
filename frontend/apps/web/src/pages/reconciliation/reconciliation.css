@@ -1,0 +1,148 @@
+.rc-work {
+  @apply mx-auto w-full min-w-0 max-w-[1080px] space-y-4 text-sm;
+  overflow-wrap: anywhere;
+}
+.rc-work h1 {
+  @apply text-xl font-semibold tracking-tight;
+}
+.rc-work h2 {
+  @apply text-base font-semibold;
+}
+.rc-work small {
+  @apply text-xs text-muted-foreground;
+}
+.rc-work svg {
+  @apply h-4 w-4 shrink-0;
+}
+.rc-work strong {
+  @apply font-semibold tabular-nums;
+}
+.rc-work summary {
+  @apply cursor-pointer;
+}
+.rc-work label {
+  @apply block min-w-0 space-y-1.5 text-sm font-medium;
+}
+.rc-work input:not([type='checkbox']),
+.rc-work select {
+  @apply mt-1.5 flex h-10 w-full min-w-0 rounded-lg border border-input bg-background px-3 text-sm font-normal;
+}
+.rc-work input[type='file'] {
+  @apply h-auto cursor-pointer px-2 py-2 text-xs;
+}
+.rc-work input[type='checkbox'] {
+  @apply mt-0.5 h-4 w-4 shrink-0 accent-primary;
+}
+.rc-work label.rc-check {
+  @apply flex items-start gap-2 space-y-0 font-normal;
+}
+.rc-work button {
+  @apply gap-1.5 whitespace-normal;
+}
+.rc-work :focus-visible {
+  @apply outline-none ring-2 ring-ring ring-offset-2 ring-offset-background;
+}
+.rc-work button:disabled {
+  @apply cursor-default opacity-60;
+}
+.rc-card {
+  @apply min-w-0 rounded-xl border border-border/80 bg-card text-card-foreground;
+}
+.rc-line {
+  @apply flex min-w-0 items-center justify-between gap-3;
+}
+.rc-line > strong {
+  @apply whitespace-nowrap;
+}
+.rc-proof {
+  @apply space-y-1 rounded-xl border border-border/80 p-3;
+}
+.rc-choice {
+  @apply flex min-w-0 items-center gap-3 rounded-xl border border-border p-3 text-left hover:bg-accent/40;
+}
+.rc-choice[aria-pressed='true'] {
+  @apply border-primary/80 bg-primary/10;
+}
+.rc-tabs {
+  @apply flex items-center gap-3 border-b border-border px-3 sm:gap-5 sm:px-4;
+}
+.rc-tabs button {
+  @apply flex min-h-12 items-center border-b-2 border-transparent text-xs font-medium text-muted-foreground sm:text-sm;
+}
+.rc-tabs button[aria-pressed='true'] {
+  @apply border-primary text-foreground;
+}
+.rc-tabs button span {
+  @apply rounded-md bg-muted px-1.5 py-0.5 text-xs;
+}
+.rc-tabs button[aria-pressed='true'] span {
+  @apply bg-primary/15 text-amber-800 dark:text-amber-300;
+}
+.rc-work .rc-link {
+  @apply text-xs font-medium text-amber-800 underline-offset-4 hover:underline dark:text-amber-300;
+}
+.rc-alert {
+  @apply rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-900 dark:text-amber-200;
+}
+.rc-ok {
+  @apply text-emerald-700 dark:text-emerald-300;
+}
+.rc-warn {
+  @apply text-amber-800 dark:text-amber-300;
+}
+.rc-stats {
+  @apply grid grid-cols-3 divide-x divide-border py-4;
+}
+.rc-stats > div {
+  @apply min-w-0 px-2 sm:px-5;
+}
+.rc-stats strong {
+  @apply mt-1 block font-mono text-[clamp(12px,3.5vw,24px)] tracking-tight;
+}
+.rc-footer {
+  @apply flex flex-wrap items-center justify-between gap-2;
+}
+.rc-desk {
+  @apply grid min-w-0 grid-cols-1 md:grid-cols-[minmax(265px,37%)_minmax(0,1fr)];
+}
+.rc-list {
+  @apply max-h-[420px] min-w-0 overflow-y-auto border-r border-border;
+}
+.rc-list > button {
+  @apply flex w-full min-w-0 items-center gap-2 border-b border-border px-3 py-3 text-left transition-colors hover:bg-muted/50;
+}
+.rc-list > button[aria-pressed='true'] {
+  @apply bg-primary/10 shadow-[inset_3px_0_hsl(var(--primary))];
+}
+.rc-list > button[aria-pressed='true'] svg {
+  @apply text-amber-700 dark:text-amber-300;
+}
+@media (max-width: 767px) {
+  .rc-work h1 {
+    @apply text-base;
+  }
+  .rc-work button {
+    @apply min-h-11 text-xs;
+  }
+  .rc-work input:not([type='checkbox']),
+  .rc-work select {
+    @apply h-11;
+  }
+  .rc-list {
+    @apply max-h-44 border-b border-r-0;
+  }
+  .rc-stats small,
+  .rc-list small,
+  .rc-tabs button span {
+    font-size: 11px;
+  }
+  .rc-tabs {
+    gap: 7px;
+  }
+  .rc-tabs button {
+    gap: 3px;
+  }
+  .rc-footer > div:last-child {
+    margin-left: auto;
+  }
+}

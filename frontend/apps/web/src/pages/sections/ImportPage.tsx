@@ -17,10 +17,12 @@ import {
 import {
   type ImportFieldMapping,
   type ImportSummary,
+  reconciliationApi,
   previewImport,
   uploadImport,
 } from '@beecount/api-client'
 
+import { handOffStatement } from '../reconciliation/handoff'
 import { FieldMappingDialog } from '../../components/import/FieldMappingDialog'
 import { FileDropZone } from '../../components/import/FileDropZone'
 import { ImportProgressDialog } from '../../components/import/ImportProgressDialog'
@@ -55,6 +57,16 @@ export function ImportPage() {
 
   const initialLedger = searchParams.get('ledger') || activeLedgerId || ''
 
+  const sourceFile = useRef<File | null>(null)
+  const [canReconcile, setCanReconcile] = useState(false)
+  useEffect(() => {
+    let active = true
+    void reconciliationApi(token).options().then(o => {
+      if (active) setCanReconcile(['draft','full'].includes(o.mode) && !!o.accounts.length)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [token])
+
   const handleSelectFile = useCallback(
     async (file: File) => {
       setPhase('uploading')
@@ -63,6 +75,7 @@ export function ImportPage() {
           file,
           targetLedgerId: initialLedger || null,
         })
+        sourceFile.current = file
         setSummary(sum)
         setPhase('preview')
       } catch (err) {
@@ -203,6 +216,15 @@ export function ImportPage() {
               </span>
             </CardContent>
           </Card>
+
+          {canReconcile && phase === 'preview' && sourceFile.current?.name.toLowerCase().endsWith('.csv') && (
+            <Button variant="outline" onClick={() => {
+              if (!sourceFile.current) return
+              handOffStatement(sourceFile.current, token)
+              sourceFile.current = null
+              navigate('/app/accounts/reconcile', { state: { fromImport: true } })
+            }}>{t('recon.import')}</Button>
+          )}
 
           {/* 统计卡 */}
           <ImportStatsCard stats={summary.stats} />
