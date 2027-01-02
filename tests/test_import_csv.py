@@ -726,3 +726,43 @@ def test_duplicate_keys_compare_instants_and_default_to_ledger_currency():
     assert duplicate_indices(snapshot, [tx], "skip_duplicates", []) == {0}
     tx.currency_code = "CNY"
     assert not duplicate_indices(snapshot, [tx], "skip_duplicates", [])
+
+
+def test_reconciliation_cancellation_and_import_execution_are_exclusive(monkeypatch):
+    from src.routers.import_data import endpoints
+
+    client = _make_client()
+    try:
+        token = _login(client, "statement-switch@test.com")
+        headers = {"Authorization": f"Bearer {token}"}
+        ledger = _make_ledger(client, token)
+
+        def upload():
+            res = client.post(
+                "/api/v1/import/upload",
+                files={"file": ("statement.csv", _beecount_csv().encode(), "text/csv")},
+                data={"target_ledger_id": ledger},
+                headers=headers,
+            )
+            return "/api/v1/import/" + res.json()["import_token"]
+
+        path = upload()
+        assert client.delete(path, headers=headers).json()["cancelled"]
+        assert client.post(path + "/execute", headers=headers).status_code == 410
+
+        path = upload()
+        original = endpoints._do_execute
+        seen = []
+
+        async def observe(**kw):
+            # At the first possible write, the plan must already be unavailable for handoff.
+            seen.append(endpoints.cancel_token(token=path.split("/")[-1], user_id=kw["user_id"]))
+            async for event in original(**kw):
+                yield event
+
+        monkeypatch.setattr(endpoints, "_do_execute", observe)
+        assert "event: complete" in client.post(path + "/execute", headers=headers).text
+        assert seen == [False]
+        assert client.post(path + "/execute", headers=headers).status_code == 410
+    finally:
+        app.dependency_overrides.clear()

@@ -3,6 +3,12 @@ import { describe, expect, it } from 'vitest'
 import { parseRoute, routePath } from './router'
 
 describe('router path mapping', () => {
+  it('keeps monthly reconciliation under assets', () => {
+    for (const page of ['/app/accounts/reconcile', '/app/accounts/reconcile/session-1']) {
+      expect(parseRoute(page)).toMatchObject({ kind: 'app', section: 'accounts' })
+    }
+  })
+
   it('parses login path', () => {
     expect(parseRoute('/login')).toEqual({ kind: 'login' })
     expect(parseRoute('/')).toEqual({ kind: 'login' })

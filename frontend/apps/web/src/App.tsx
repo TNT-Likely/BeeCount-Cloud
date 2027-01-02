@@ -18,6 +18,7 @@ const TransactionsPage = lazy(() =>
 )
 const AttachmentsPage = lazy(() => import('./pages/sections/AttachmentsPage').then(m => ({ default: m.AttachmentsPage })))
 const RecurringPage = lazy(() => import('./pages/sections/RecurringPage'))
+const ReconciliationPage = lazy(() => import('./pages/reconciliation/ReconciliationPage'))
 const AccountsPage = lazy(() =>
   import('./pages/sections/AccountsPage').then((m) => ({ default: m.AccountsPage })),
 )
@@ -234,6 +235,10 @@ function AppRoutes() {
               <BudgetsPage />
             </Suspense>
           }
+        />
+        <Route
+          path="accounts/reconcile/:id?"
+          element={<Suspense fallback={<RouteFallback />}><ReconciliationPage /></Suspense>}
         />
         <Route
           path="accounts"
