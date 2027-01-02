@@ -148,6 +148,7 @@ async def prepare_transaction(
             body["attachments"] = resolve_transaction_attachments(
                 db, ledger_id=ledger.id, file_ids=raw["attachments"]
             )
+        add_mcp_tag = add_mcp_tag and user.id == ledger.user_id
         explicit_ids = raw.get("tag_ids")
         if explicit_ids is not None:
             current_tags = dict(
@@ -159,6 +160,8 @@ async def prepare_transaction(
                 ).all()
             )
             ids = [tag_id for tag_id in dict.fromkeys(explicit_ids) if current_tags.get(tag_id)]
+            if len(ids) != len(set(explicit_ids)):
+                raise ValueError("A recurring tag is not available in this ledger")
             names = [current_tags[tag_id] for tag_id in ids]
             body["tag_ids"] = ids
             body["tags"] = wt._merge_default_tag(names) if not partial and add_mcp_tag else names
@@ -304,6 +307,14 @@ async def create_many(
         if single:
             steps = [dict(method="POST", path=root, body=normalized[0])]
         else:
+            # The batch writer can create owner labels by name. A synthesized
+            # partial list of IDs would override names that are still missing.
+            for body, raw in zip(normalized, transactions, strict=True):
+                if (
+                    raw.get("tag_ids") is None
+                    and len(set(body.get("tags") or [])) > len(body.get("tag_ids") or [])
+                ):
+                    body.pop("tag_ids", None)
             items = [
                 {k: v for k, v in body.items() if k != "base_change_id"} for body in normalized
             ]

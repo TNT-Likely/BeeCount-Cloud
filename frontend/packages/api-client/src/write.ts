@@ -308,3 +308,24 @@ export async function deleteTag(
 // updateCategory, deleteTag above) which carry base_change_id for conflict
 // detection. The server-side /write/workspace/* routes were already unwired
 // when multi-user collaboration was simplified out.
+
+export type TagCommand = {
+  action: 'delete' | 'merge' | 'clean' | 'order' | 'pin'
+  ids: string[]
+  target?: string
+  pinned?: boolean
+  operation_id?: string
+  preview?: string
+}
+
+export type TagImpact = {
+  preview: string
+  duplicates: number
+  transactions: number
+  ledgers: { id: string; name: string; count: number }[]
+  schedules: { id: string; name: string | null; status: string; ledger: string }[]
+}
+
+export function submitTagCommand(token: string, command: TagCommand) {
+  return authedPost<TagImpact>('/tags/workflow', token, command)
+}

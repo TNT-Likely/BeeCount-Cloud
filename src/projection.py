@@ -447,6 +447,8 @@ def upsert_tag(
         "color": _as_str(payload.get("color")),
         "source_change_id": source_change_id,
     }
+    if isinstance(payload.get("sortOrder"), int):
+        values["sort_order"] = payload["sortOrder"]
     _upsert(db, UserTagProjection, ("user_id", "sync_id"), values)
 
 

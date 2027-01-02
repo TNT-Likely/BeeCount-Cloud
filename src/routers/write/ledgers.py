@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from ...concurrency import lock_sync_writer
 from ...ledger_access import require_another_owned_ledger
 from ._shared import *  # noqa: F401,F403 — 集中从 _shared 取所有 symbol
+from ._shared import _load_ledger_for_write
 from ...models import AttachmentFile, SyncPushIdempotency
 from sqlalchemy.exc import IntegrityError
 from ...services.exchange_rate import fetcher as _rate_fetcher

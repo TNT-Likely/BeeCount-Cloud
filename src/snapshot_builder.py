@@ -255,9 +255,10 @@ def build(db: Session, ledger: Ledger) -> dict[str, Any]:
         UserTagProjection.sync_id,
         UserTagProjection.name,
         UserTagProjection.color,
+        UserTagProjection.sort_order,
     ).where(UserTagProjection.user_id == user_id).order_by(UserTagProjection.name.asc())
-    for sid, name, color in db.execute(tag_stmt).all():
-        t: dict[str, Any] = {"syncId": sid, "name": name or ""}
+    for sid, name, color, order in db.execute(tag_stmt).all():
+        t: dict[str, Any] = {"syncId": sid, "name": name or "", "sortOrder": order}
         if color:
             t["color"] = color
         tags.append(t)

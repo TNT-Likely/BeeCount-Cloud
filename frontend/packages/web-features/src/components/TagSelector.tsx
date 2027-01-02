@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 
-import { Input, useT } from '@beecount/ui'
+import { Check } from 'lucide-react'
+import { Button, Input, useT } from '@beecount/ui'
 import type { ReadTag, WorkspaceTag } from '@beecount/api-client'
 
 import { tagTextColorOn } from '../lib/tagColorPalette'
@@ -92,6 +93,7 @@ export function TagSelector({
     <div className={`space-y-3 ${className || ''}`.trim()}>
       {showSearch ? (
         <Input
+          aria-label={t('tags.placeholder.search')}
           placeholder={t('tags.placeholder.search')}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -110,37 +112,23 @@ export function TagSelector({
             const color = (tag.color || '').trim() || '#94a3b8'
             const textColor = tagTextColorOn(color)
             return (
-              <button
+              <Button
+                variant="ghost"
                 key={tag.id || name}
                 type="button"
                 aria-pressed={isSelected}
                 onClick={() => toggle(name)}
                 title={name}
-                className={`group relative flex items-center gap-1.5 rounded-full px-3 py-1 text-sm transition-all ${
+                className={`h-auto max-w-full gap-1.5 rounded-full px-3 py-1 text-sm transition-all ${
                   isSelected
                     ? 'shadow-sm ring-2 ring-offset-2 ring-foreground ring-offset-background'
                     : 'opacity-80 hover:opacity-100'
                 }`}
                 style={{ background: color, color: textColor }}
               >
-                <span className="leading-none">{name}</span>
-                {isSelected ? (
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke={textColor}
-                    strokeWidth="3"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden
-                    className="ml-0.5"
-                  >
-                    <polyline points="20 6 9 17 4 12" />
-                  </svg>
-                ) : null}
-              </button>
+                <span className="truncate leading-normal">{name}</span>
+                {isSelected && <Check aria-hidden size={14} strokeWidth={3} className="shrink-0" />}
+              </Button>
             )
           })}
         </div>

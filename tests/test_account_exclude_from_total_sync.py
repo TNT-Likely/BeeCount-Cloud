@@ -222,7 +222,7 @@ def test_alembic_0029_upgrade_downgrade(monkeypatch, tmp_path):
     cfg.set_main_option("sqlalchemy.url", db_url)
 
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0032_reconciliation"]
+    assert script.get_heads() == ["0033_tags_and_reconciliation"]
     rev_0029 = script.get_revision("0029_account_exclude_from_total")
     assert rev_0029 is not None
     assert rev_0029.down_revision == "0028_account_billing_day_rule"

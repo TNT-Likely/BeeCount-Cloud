@@ -88,11 +88,15 @@
 
 ## Frontend
 
+**先读 [Web 组件契约](frontend/README.md)**。页面和共享业务组件统一使用
+`@beecount/ui`，禁止直接使用原生按钮、表单控件、菜单和浏览器弹窗。
+缺失组件先补到 `frontend/packages/ui`，存量清单只减不增。
+`pnpm -C frontend/apps/web test:unit` 会自动检查。
+
 Mobile 端(Flutter)和 Web 端(React)各自有仓,各自有 CLAUDE.md:
 
 - Mobile: `../BeeCount/CLAUDE.md`
-- Web: 前端源码在 `frontend/apps/web/`,README 见 `frontend/README.md`
-  (如有)
+- Web 前端应用在 `frontend/apps/web/`，共享业务组件在 `frontend/packages/web-features/`。
 
 跟服务端同步相关的 mobile 契约(`ChangeTracker.recordUserGlobalChange` /
 `recordLedgerChange`)在 mobile 仓 CLAUDE.md 里。Server 端的契约在上面

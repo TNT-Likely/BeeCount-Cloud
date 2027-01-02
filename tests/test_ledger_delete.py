@@ -465,6 +465,7 @@ def test_last_ledger_is_protected_for_web_and_mobile_including_cascades() -> Non
         assert len(client.get("/api/v1/sync/ledgers", headers=auth).json()) == 2
         assert client.delete("/api/v1/write/ledgers/two", headers=web_auth).status_code == 200
         blocked(client.delete("/api/v1/write/ledgers/one", headers=web_auth))
+        blocked(push(_change("absent", tx="missing"), _change("one")))
         blocked(push(_change("one", tx="original"), _change("one")))
         visible = client.get("/api/v1/read/ledgers", headers=web_auth).json()
         assert [(row["ledger_id"], row["transaction_count"]) for row in visible] == [("one", 1)]

@@ -23,7 +23,7 @@ from .logging_ring import install_ring_buffer
 from .metrics import metrics
 from .observability import configure_logging, install_request_middleware
 from .bootstrap_admin import ensure_admin
-from .routers import admin, attachments, auth, devices, pats, profile, read, recurring, sync, write, ws
+from .routers import admin, attachments, auth, devices, pats, profile, read, recurring, sync, tag_workflow, write, ws
 from .routers import admin_backup, mcp_calls, notifications, reconciliations, two_factor
 from .routers import ai as ai_router
 from .routers import import_data as import_router
@@ -79,7 +79,7 @@ def public_version() -> dict:
         "version": _beecount_cloud_version_mod.__version__,
         "min_app_version": _beecount_cloud_version_mod.MIN_APP_VERSION,
         "recommended_app_version": _beecount_cloud_version_mod.RECOMMENDED_APP_VERSION,
-        "capabilities": ["transaction_move_v1", "recurring_rules_v1"],
+        "capabilities": ["transaction_move_v1", "recurring_rules_v1", "tag_delta_v1", "tag_library_v1", "tag_impact_v1"],
     }
 
 
@@ -215,6 +215,7 @@ app.include_router(
 )
 app.include_router(reconciliations.router, prefix=f"{settings.api_prefix}/reconciliations", tags=["reconciliations"])
 app.include_router(read.router, prefix=f"{settings.api_prefix}/read", tags=["read"])
+app.include_router(tag_workflow.router, prefix=settings.api_prefix, tags=["tags"])
 app.include_router(write.router, prefix=f"{settings.api_prefix}/write", tags=["write"])
 app.include_router(attachments.router, prefix=f"{settings.api_prefix}/attachments", tags=["attachments"])
 app.include_router(profile.router, prefix=f"{settings.api_prefix}/profile", tags=["profile"])
