@@ -160,6 +160,16 @@ async function authedFetch(makeRequest: FetchMaker, token: string): Promise<Resp
   }
 }
 
+/** Authenticated multipart and conditional requests share the existing single-flight refresh. */
+export async function authedRequest<T>(token: string, path: string, init: RequestInit): Promise<T> {
+  const res = await authedFetch((current) => {
+    const headers = new Headers(init.headers)
+    for (const [key, value] of Object.entries(authHeaders(current))) headers.set(key, value)
+    return fetch(API_BASE + path, { ...init, headers, cache: 'no-store' })
+  }, token)
+  return parseResponse<T>(res)
+}
+
 export async function authedGet<T>(path: string, token: string, signal?: AbortSignal): Promise<T> {
   const res = await authedFetch(
     (tok) =>

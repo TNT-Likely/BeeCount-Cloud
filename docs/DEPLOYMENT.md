@@ -1,5 +1,10 @@
 # Deployment Guide
 
+## Monthly reconciliation
+
+Set `RECONCILIATION_MODE` on the API service and restart it to change the rollout stage.
+See [the operator guide](RECONCILIATION.md) for the CSV columns, private data, write limits and rollback.
+
 ## Default deployment
 
 Follow the [README quick start](../README.en.md#quick-start) to run the published

@@ -364,6 +364,11 @@ async def execute_import(
     auto_tags = list(entry.auto_tag_names)
     dedup_strategy = entry.dedup_strategy
 
+    # Claim the preview before the first SSE write. Cancelling it for reconciliation
+    # and executing it in another tab must never both succeed.
+    if consume_token(token=token, user_id=user_id) is None:
+        raise HTTPException(status_code=410, detail={"error_code": "IMPORT_TOKEN_EXPIRED"})
+
     async def stream():
         try:
             async for evt in _do_execute(
@@ -376,8 +381,6 @@ async def execute_import(
                 dedup_strategy=dedup_strategy,
             ):
                 yield evt
-            # 成功后 consume token
-            consume_token(token=token, user_id=user_id)
             # broadcast(commit 之后)
             try:
                 await request.app.state.ws_manager.broadcast_to_user(

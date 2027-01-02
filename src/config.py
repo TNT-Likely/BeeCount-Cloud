@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -15,6 +16,13 @@ class Settings(BaseSettings):
 
     app_name: str = "BeeCount Cloud"
     app_env: str = "development"
+    # Opt in per deployment. Isolated test instances exercise the complete workflow.
+    reconciliation_mode: Literal["off", "balance", "draft", "full"] | None = None
+
+    @property
+    def reconciliation_access(self) -> str:
+        return self.reconciliation_mode or ("full" if self.app_env == "test" else "off")
+
     api_prefix: str = "/api/v1"
     web_static_dir: str = "/app/static"
     # Cloud 的显式时区；Docker 默认 Asia/Shanghai，也支持 .env 中的 TZ。

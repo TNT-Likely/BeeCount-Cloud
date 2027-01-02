@@ -981,3 +981,45 @@ class AnnualReminder(Base):
     shown_at: Mapped[int] = mapped_column(BigInteger, server_default="0")
     viewed_year: Mapped[int] = mapped_column(Integer, server_default="0")
     hidden_year: Mapped[int] = mapped_column(Integer, server_default="0")
+
+class Reconciliation(Base):
+    """Private immutable statement revisions and one editable draft per account/month."""
+
+    __tablename__ = "reconciliations"
+    __table_args__ = (
+        UniqueConstraint("user_id", "account_id", "month", "slot", name="uq_recon_slot"),
+        Index("ix_recon_history", "user_id", "account_id", "updated_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    account_id: Mapped[str] = mapped_column(String(255))
+    month: Mapped[str] = mapped_column(String(7))
+    # NULL for balance checks and archived reports. Only one draft and one active report.
+    slot: Mapped[str | None] = mapped_column(String(10))
+    state: Mapped[str] = mapped_column(String(16))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    data: Mapped[dict] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class ReconciliationLink(Base):
+    __tablename__ = "reconciliation_links"
+    __table_args__ = (
+        UniqueConstraint("user_id", "primary_leg", name="uq_recon_primary_leg"),
+        Index("ix_recon_report_links", "report_id"),
+    )
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    source: Mapped[str] = mapped_column(String(64), primary_key=True)
+    report_id: Mapped[str] = mapped_column(ForeignKey("reconciliations.id", ondelete="CASCADE"))
+    # Multiple supporting receipts can share a leg. Only a bank posting occupies it.
+    primary_leg: Mapped[str | None] = mapped_column(String(64))
+    leg: Mapped[str] = mapped_column(String(64))
+
+
+class ReconciliationReceipt(Base):
+    __tablename__ = "reconciliation_receipts"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    key: Mapped[str] = mapped_column(String(96), primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64))
+    result: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

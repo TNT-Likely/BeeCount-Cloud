@@ -74,6 +74,7 @@ function parseSettingsSection(parts: string[]): AppSection {
 }
 
 function parseRootSection(parts: string[]): AppSection {
+  if (parts[0] === 'accounts' && parts[1] === 'reconcile') return 'accounts'
   if (parts.length === 0) return DEFAULT_APP_SECTION
   const raw = parts.join('/')
   switch (raw) {
