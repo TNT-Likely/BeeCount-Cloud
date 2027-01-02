@@ -1,5 +1,5 @@
 .rc-work {
-  @apply mx-auto w-full min-w-0 max-w-[1080px] space-y-4 text-sm;
+  @apply w-full min-w-0 space-y-4 text-sm;
   overflow-wrap: anywhere;
 }
 .rc-work > header > button {
