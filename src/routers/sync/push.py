@@ -9,6 +9,7 @@ from __future__ import annotations
 from starlette.concurrency import run_in_threadpool
 
 from ...concurrency import lock_sync_writer
+from ...ledger_access import deleted_ledger_ids, require_another_owned_ledger
 from ...models import RetiredTag, SyncOperationReceipt, TransactionMoveRetirement, UserTagProjection
 from ...recurring_handoff import check_mobile_push
 from ...schemas import SyncChangeOut, SyncPushItemResult
@@ -139,6 +140,7 @@ async def _push_for_device(
     }
     locked_ids: set[str] = set()
     preloaded_ids: set[str] = set()
+    deleted_ids: set[str] = set()
     retired_transactions: set[tuple[str, str]] = set()
     if req.changes:
         await run_in_threadpool(lock_sync_writer, db)
@@ -151,6 +153,7 @@ async def _push_for_device(
             await run_in_threadpool(lock_ledger_for_materialize, db, ledger_id)
             locked_ids.add(ledger_id)
         preloaded_ids.update(ledger_ids)
+        deleted_ids.update(db.scalars(deleted_ledger_ids().where(Ledger.id.in_(ledger_ids))))
 
         check_mobile_push(db, ledger_ids, req.changes, request.headers.get("X-BeeCount-Recurring"))
 
@@ -195,7 +198,7 @@ async def _push_for_device(
             # 不做 get_accessible_ledger 校验。
             pass
         else:
-            if change.ledger_id is None:
+            if not change.ledger_id or change.ledger_id.strip() in ("", "__user_global__"):
                 # 老协议契约要求 ledger-scoped 必须带 ledger_id;新协议同样要求。
                 logger.warning(
                     "sync.push.skip ledger-scoped change missing ledger_id "
@@ -214,7 +217,8 @@ async def _push_for_device(
             if row is None:
                 # A replay cannot recreate a ledger that was subsequently removed
                 # or made inaccessible to this device.
-                if previous is not None:
+                # 孤立的删除操作也不能创建新账本，否则会把空壳误当成保留的另一册。
+                if previous is not None or change.action == "delete":
                     receipt.reason = "ledger_unavailable"
                     rejected += 1
                     continue
@@ -324,6 +328,12 @@ async def _push_for_device(
                 )
             ):
                 receipt.winner = _winner(db, latest_entity_change, ledger)
+            continue
+
+        # 删除事件和旧操作的幂等回放仍可到达。禁止过期设备往已删除的账本写入新数据。
+        if ledger is not None and ledger.id in deleted_ids and change.action != "delete":
+            receipt.reason = "ledger_unavailable"
+            rejected += 1
             continue
 
         if (
@@ -453,6 +463,13 @@ async def _push_for_device(
                 req.device_id,
             )
             continue
+
+        if (ledger is not None and change.entity_type == "ledger_snapshot"
+                and change.action == "delete" and ledger.id not in deleted_ids):
+            # 前面的变更已 flush，同批删除多本也必须保留一本。409 回滚整批，
+            # 避免先接受级联交易删除、只拒绝最后的账本删除。
+            require_another_owned_ledger(db, user_id=current_user.id, ledger_id=ledger.id)
+            deleted_ids.add(ledger.id)
 
         # ============================================================
         # SyncChange row + apply 路径

@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from ... import snapshot_builder
-from ...concurrency import lock_ledger_for_materialize, lock_sync_writer
+from ...concurrency import lock_sync_writer
 from ...config import get_settings
 from ...database import get_db
 from ...deps import get_current_user
@@ -49,6 +49,7 @@ from ._shared import (
     _emit_entity_diffs,
     _hash_request,
     _load_idempotent_response,
+    _lock_active_ledger,
     _payload_with_actor,
     _prepare_write,
 )
@@ -186,7 +187,7 @@ async def create_tx_batch(
     #    event loop(批量 build 是 O(账本交易数),正是导致"服务端短时无响应"的点);
     #    广播在线程返回后做。_core 返回 (response, did_replay)。
     def _core() -> tuple[BatchCreateTxResponse, bool]:
-        lock_ledger_for_materialize(db, ledger.id)
+        _lock_active_ledger(db, ledger.id)
 
         if get_settings().strict_base_change_id:
             latest_any_change_id = snapshot_builder.latest_change_id(db, ledger.id)

@@ -74,6 +74,12 @@ describe('i18n error mapping and formatting', () => {
     expect(localizeError(err, t)).toBe('error.AUTH_INVALID_CREDENTIALS')
   })
 
+  it('explains why the server refused to delete the last ledger', () => {
+    const err = new ApiError('conflict', { status: 409, code: 'LAST_LEDGER' })
+    expect(localizeError(err, t)).toBe('error.LAST_LEDGER')
+    for (const locale of [zhCN, zhTW, en]) expect(locale['error.LAST_LEDGER']).toBeTruthy()
+  })
+
   it('maps write conflict with params', () => {
     const err = new ApiError('write conflict', {
       status: 409,

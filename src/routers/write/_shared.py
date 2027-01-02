@@ -431,6 +431,16 @@ def _emit_entity_diffs(
     return emitted_ids
 
 
+def _lock_active_ledger(db: Session, ledger_id: str) -> None:
+    # 权限检查和进入写事务之间，另一端可能已删除账本。持锁后复查，
+    # 避免在软删除的账本上重建交易或投影。
+    from ..read._shared import _is_ledger_deleted
+
+    lock_ledger_for_materialize(db, ledger_id)
+    if _is_ledger_deleted(db, ledger_id=ledger_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ledger not found")
+
+
 def _load_ledger_for_write(
     db: Session,
     *,
@@ -577,7 +587,7 @@ async def _commit_create_tx_fast(
 
     def _core() -> tuple[WriteCommitMeta, bool]:
         """同步 DB 核心,返回 (response, did_replay)。在 worker thread 里跑。"""
-        lock_ledger_for_materialize(db, ledger.id)
+        _lock_active_ledger(db, ledger.id)
         now = _utcnow()
         # 空 snapshot 跑 mutator —— 只为复用其字段规范化 + actor 标记逻辑。
         _snap, tx_id = _mutate_create_tx({"items": [], "count": 0}, mutate_payload)
@@ -706,7 +716,7 @@ async def _commit_write_fast_tx(
 
     def _core() -> tuple[WriteCommitMeta, bool]:
         """同步 DB 核心,返回 (response, did_replay)。在 worker thread 里跑。"""
-        lock_ledger_for_materialize(db, ledger.id)
+        _lock_active_ledger(db, ledger.id)
         now = _utcnow()
 
         # 1. 读目标 tx from projection
@@ -948,7 +958,7 @@ async def _commit_write(
     def _core() -> tuple[WriteCommitMeta, bool, list]:
         # Serialize concurrent writers on the same ledger。方案 B 后不再写 snapshot,
         # 但依然锁 —— 防止 rename cascade 的 SQL UPDATE 和 tx upsert 交叉跑。
-        lock_ledger_for_materialize(db, ledger.id)
+        _lock_active_ledger(db, ledger.id)
 
         # strict_base_change_id 语义转换:原先比 latest ledger_snapshot.change_id,
         # 方案 B 后 snapshot 不再写,改比 ledger 上任意 entity 的最新 change_id

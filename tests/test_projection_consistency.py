@@ -586,6 +586,8 @@ def test_web_delete_ledger_truncates_projection():
                 ReadTxProjection.ledger_id == lid))
             assert cnt_before is not None
 
+        keep = client.post("/api/v1/write/ledgers", headers=hdr, json={"ledger_name": "Keep"})
+        assert keep.status_code == 200, keep.text
         r = client.delete("/api/v1/write/ledgers/wlg3", headers=hdr)
         assert r.status_code == 200, r.text
         with sf() as db:

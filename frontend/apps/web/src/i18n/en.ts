@@ -2106,6 +2106,7 @@ const en = {
   'error.ADMIN_USER_DELETE_LAST_ADMIN_FORBIDDEN': 'Cannot delete the last enabled admin.',
   'error.RATE_LIMITED': 'Too many requests. Please retry later.',
   'error.LEDGER_ALREADY_EXISTS': 'Ledger id already exists.',
+  'error.LAST_LEDGER': 'Create another ledger before deleting the last one you own.',
   'error.ENTITY_NOT_FOUND': 'Legacy data ID is being repaired. Please refresh and try again.',
   'error.WRITE_VALIDATION_FAILED': 'Write validation failed. Please check input values.',
   'error.USER_EMAIL_EXISTS': 'Email already exists.',

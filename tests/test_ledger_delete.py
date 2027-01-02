@@ -16,11 +16,11 @@ from src.database import Base, get_db
 from src.main import app
 
 
-def _make_client() -> TestClient:
+def _make_client(database_url: str = "sqlite://") -> TestClient:
     engine = create_engine(
-        "sqlite://",
+        database_url,
         connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
+        poolclass=StaticPool if database_url == "sqlite://" else None,
     )
     Base.metadata.create_all(bind=engine)
     TS = sessionmaker(bind=engine, autocommit=False, autoflush=False)
@@ -97,11 +97,12 @@ def test_mobile_push_delete_hides_ledger_from_reads() -> None:
     try:
         owner = _register(client, "o@example.com")
         app_token, device = owner["access_token"], owner["device_id"]
+        _seed_snapshot(client, app_token, device, "keep")
         _seed_snapshot(client, app_token, device, "L1")
 
         # Confirm ledger visible pre-delete.
         r = client.get("/api/v1/sync/ledgers", headers={"Authorization": f"Bearer {app_token}"})
-        assert [lg["ledger_id"] for lg in r.json()] == ["L1"]
+        assert {lg["ledger_id"] for lg in r.json()} == {"L1", "keep"}
 
         # Mobile pushes a ledger_snapshot delete tombstone.
         now = datetime.now(timezone.utc).isoformat()
@@ -126,13 +127,13 @@ def test_mobile_push_delete_hides_ledger_from_reads() -> None:
 
         # /sync/ledgers now skips it.
         r = client.get("/api/v1/sync/ledgers", headers={"Authorization": f"Bearer {app_token}"})
-        assert r.json() == []
+        assert [lg["ledger_id"] for lg in r.json()] == ["keep"]
 
         # web /read/ledgers also skips it; /read/ledgers/L1 → 404.
         web = _login_web(client, "o@example.com")
         web_token = web["access_token"]
         r = client.get("/api/v1/read/ledgers", headers={"Authorization": f"Bearer {web_token}"})
-        assert r.json() == []
+        assert [lg["ledger_id"] for lg in r.json()] == ["keep"]
         r = client.get("/api/v1/read/ledgers/L1", headers={"Authorization": f"Bearer {web_token}"})
         assert r.status_code == 404
 
@@ -161,6 +162,7 @@ def test_web_delete_ledger_endpoint() -> None:
     try:
         owner = _register(client, "o@example.com")
         app_token, device = owner["access_token"], owner["device_id"]
+        _seed_snapshot(client, app_token, device, "keep")
         _seed_snapshot(client, app_token, device, "L1")
 
         web = _login_web(client, "o@example.com")
@@ -179,9 +181,9 @@ def test_web_delete_ledger_endpoint() -> None:
 
         # Subsequently not visible to either mobile or web.
         r = client.get("/api/v1/sync/ledgers", headers={"Authorization": f"Bearer {app_token}"})
-        assert r.json() == []
+        assert [lg["ledger_id"] for lg in r.json()] == ["keep"]
         r = client.get("/api/v1/read/ledgers", headers={"Authorization": f"Bearer {web_token}"})
-        assert r.json() == []
+        assert [lg["ledger_id"] for lg in r.json()] == ["keep"]
 
         # 回归测试:owner 自己 pull 必须能拿到 tombstone change。曾经的 bug:
         # delete_ledger 把 owner 自己的 LedgerMember 也删了 → pull 按
@@ -324,8 +326,22 @@ def test_web_delete_prunes_sync_history_and_attachments(tmp_path) -> None:
         finally:
             db.close()
 
-        # Web 删除
+        # 拦截最后一本时，附件文件、索引和同步历史都必须原样保留。
         web = _login_web(client, "owner@delete.com")
+        denied = client.delete(
+            "/api/v1/write/ledgers/LDEL",
+            headers={"Authorization": f"Bearer {web['access_token']}"},
+        )
+        assert denied.status_code == 409
+        assert os.path.exists(att_path)
+        with next(get_db_override()) as db:
+            assert db.get(AttachmentFile, att_id) is not None
+            assert db.scalar(
+                sql_select(sql_func.count(SyncChange.change_id))
+                .where(SyncChange.ledger_id == ledger_internal)
+            ) == pre_count
+
+        _seed_snapshot(client, app_token, device, "keep")
         r = client.delete(
             "/api/v1/write/ledgers/LDEL",
             headers={"Authorization": f"Bearer {web['access_token']}"},
@@ -371,6 +387,7 @@ def test_soft_delete_does_not_affect_other_users() -> None:
     try:
         a = _register(client, "a@example.com")
         b = _register(client, "b@example.com")
+        _seed_snapshot(client, a["access_token"], a["device_id"], "keep")
         _seed_snapshot(client, a["access_token"], a["device_id"], "shared-name")
         _seed_snapshot(client, b["access_token"], b["device_id"], "shared-name")
 
@@ -394,7 +411,7 @@ def test_soft_delete_does_not_affect_other_users() -> None:
             },
         )
 
-        # A's list: empty. B's list: still visible.
+        # A keeps its other ledger. B's list: still visible.
         ra = client.get(
             "/api/v1/sync/ledgers",
             headers={"Authorization": f"Bearer {a['access_token']}"},
@@ -403,7 +420,125 @@ def test_soft_delete_does_not_affect_other_users() -> None:
             "/api/v1/sync/ledgers",
             headers={"Authorization": f"Bearer {b['access_token']}"},
         )
-        assert ra.json() == []
+        assert [lg["ledger_id"] for lg in ra.json()] == ["keep"]
         assert [lg["ledger_id"] for lg in rb.json()] == ["shared-name"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+def _change(ledger: str, *, tx: str | None = None, action: str = "delete") -> dict:
+    return {
+        "ledger_id": ledger,
+        "entity_type": "transaction" if tx else "ledger_snapshot",
+        "entity_sync_id": tx or ledger,
+        "action": action,
+        "payload": {"amount": 12, "type": "expense", "happenedAt": "2026-01-01"} if action == "upsert" else {},
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def test_last_ledger_is_protected_for_web_and_mobile_including_cascades() -> None:
+    client = _make_client()
+    try:
+        me = _register(client, "last@example.com")
+        web = _login_web(client, "last@example.com")
+        token, device = me["access_token"], me["device_id"]
+        auth = {"Authorization": f"Bearer {token}"}
+        web_auth = {"Authorization": f"Bearer {web['access_token']}"}
+
+        def push(*changes):
+            return client.post("/api/v1/sync/push", headers=auth,
+                               json={"device_id": device, "changes": changes, "return_results": True})
+
+        # 同名的其他用户账本不计入，本人的软删账本也不计入。
+        other = _register(client, "different@example.com")
+        _seed_snapshot(client, other["access_token"], other["device_id"], "one")
+        _seed_snapshot(client, token, device, "one")
+        _seed_snapshot(client, token, device, "two")
+        assert push(_change("one", tx="original", action="upsert")).json()["accepted"] == 1
+
+        def blocked(response):
+            assert response.status_code == 409, response.text
+            assert response.json()["error"]["code"] == "LAST_LEDGER"
+
+        blocked(push(_change("one"), _change("two")))
+        assert len(client.get("/api/v1/sync/ledgers", headers=auth).json()) == 2
+        assert client.delete("/api/v1/write/ledgers/two", headers=web_auth).status_code == 200
+        blocked(client.delete("/api/v1/write/ledgers/one", headers=web_auth))
+        blocked(push(_change("absent", tx="missing"), _change("one")))
+        blocked(push(_change("one", tx="original"), _change("one")))
+        visible = client.get("/api/v1/read/ledgers", headers=web_auth).json()
+        assert [(row["ledger_id"], row["transaction_count"]) for row in visible] == [("one", 1)]
+        # 旧客户端没有逐条回执，也不能把拒绝误认为删除成功。
+        blocked(client.post("/api/v1/sync/push", headers=auth,
+                            json={"device_id": device, "changes": [_change("one")]}))
+        assert client.delete("/api/v1/write/ledgers/two", headers=web_auth).status_code == 404
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_concurrent_web_and_mobile_deletes_keep_one_ledger(tmp_path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    client = _make_client(f"sqlite:///{tmp_path / 'concurrent.db'}")
+    try:
+        me = _register(client, "race@example.com")
+        web = _login_web(client, "race@example.com")
+        auth = {"Authorization": f"Bearer {me['access_token']}"}
+        for name in ("one", "two"):
+            _seed_snapshot(client, me["access_token"], me["device_id"], name)
+        barrier = Barrier(2, timeout=10)
+
+        def remove(name):
+            barrier.wait()
+            if name == "one":
+                return client.delete("/api/v1/write/ledgers/one",
+                                     headers={"Authorization": f"Bearer {web['access_token']}"})
+            return client.post("/api/v1/sync/push", headers=auth,
+                               json={"device_id": me["device_id"], "changes": [_change(name)]})
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(remove, ["one", "two"]))
+        assert sorted(response.status_code for response in results) == [200, 409]
+        denied = next(response for response in results if response.status_code == 409)
+        assert denied.json()["error"]["code"] == "LAST_LEDGER"
+        assert len(client.get("/api/v1/sync/ledgers", headers=auth).json()) == 1
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_mobile_push_skips_missing_and_deleted_targets_but_accepts_first_sync() -> None:
+    client = _make_client()
+    try:
+        me = _register(client, "offline@example.com")
+        token, device = me["access_token"], me["device_id"]
+        auth = {"Authorization": f"Bearer {token}"}
+        web = _login_web(client, "offline@example.com")
+        invalid = client.post(
+            "/api/v1/write/ledgers",
+            headers={"Authorization": f"Bearer {web['access_token']}"},
+            json={"ledger_id": "__user_global__", "ledger_name": "Invalid", "currency": "CNY"},
+        )
+        assert invalid.status_code == 400
+        _seed_snapshot(client, token, device, "A")
+        _seed_snapshot(client, token, device, "B")
+        changes = [
+            _change("A"),
+            _change("A", tx="late", action="upsert"),
+            _change(" ", tx="empty", action="upsert"),
+            _change("__user_global__", tx="global", action="upsert"),
+            _change("C", tx="first", action="upsert"),
+        ]
+        res = client.post("/api/v1/sync/push", headers=auth,
+                          json={"device_id": device, "changes": changes, "return_results": True})
+        assert res.status_code == 200, res.text
+        assert [item.get("reason") for item in res.json()["results"]] == [
+            None, "ledger_unavailable", "missing_ledger", "missing_ledger", None,
+        ]
+        assert {row["ledger_id"] for row in client.get("/api/v1/sync/ledgers", headers=auth).json()} == {"B", "C"}
+        again = client.post("/api/v1/sync/push", headers=auth,
+                            json={"device_id": device, "changes": [changes[1]], "return_results": True})
+        assert again.json()["results"][0]["reason"] == "ledger_unavailable"
     finally:
         app.dependency_overrides.clear()
