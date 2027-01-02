@@ -24,10 +24,9 @@ from .metrics import metrics
 from .observability import configure_logging, install_request_middleware
 from .bootstrap_admin import ensure_admin
 from .routers import admin, attachments, auth, devices, pats, profile, read, recurring, sync, write, ws
-from .routers import admin_backup, mcp_calls, notifications, two_factor
+from .routers import admin_backup, mcp_calls, notifications, reconciliations, two_factor
 from .routers import ai as ai_router
 from .routers import import_data as import_router
-from .routers import reconciliations
 from .routers import invites as invites_router
 from .routers import members as members_router
 from .routers import member_stats as member_stats_router
