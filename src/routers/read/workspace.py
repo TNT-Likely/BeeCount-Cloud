@@ -188,6 +188,7 @@ def list_workspace_transactions(
     }
     category_hierarchies = load_owner_hierarchies(db, missing_category_owners)
 
+    tag_names = _tag_dictionary(db, (owner_by_ledger[row.ledger_id] for row in rows))
     out_items: list[WorkspaceTransactionOut] = []
     for row in rows:
         led_ext_id, led_name = ledger_meta.get(row.ledger_id, ("", ""))
@@ -238,7 +239,7 @@ def list_workspace_transactions(
                 from_account_id=row.from_account_sync_id,
                 to_account_id=row.to_account_sync_id,
                 tags=row.tags_csv or None,
-                tags_list=_tags_list(row.tags_csv),
+                tags_list=_tag_labels(row, owner_by_ledger[row.ledger_id], tag_names),
                 tag_ids=tag_ids,
                 attachments=attachments,
                 exclude_from_stats=bool(row.exclude_from_stats),
@@ -387,6 +388,7 @@ def export_workspace_transactions_csv(
     ledger_currency_by_id = {l.id: (l.currency or "CNY") for l in ledgers}
 
     owner_by_ledger = {ledger.id: ledger.user_id for ledger in ledgers}
+    tag_names = _tag_dictionary(db, owner_by_ledger.values())
     hierarchies = load_owner_hierarchies(db, owner_by_ledger.values())
     query = select(ReadTxProjection)
 
@@ -462,7 +464,7 @@ def export_workspace_transactions_csv(
             is_transfer = tx.tx_type == "transfer"
 
             local_dt = _to_utc(tx.happened_at) + tz_delta
-            tags_list = _tags_list(tx.tags_csv)
+            tags_list = _tag_labels(tx, owner_by_ledger[tx.ledger_id], tag_names)
             attachment_names = _attachment_names(tx.attachments_json)
 
             category_col = ""
@@ -513,7 +515,7 @@ def export_workspace_transactions_csv(
                 _csv_field(tx.to_account_name) if is_transfer else "",
                 _csv_field(tx.note),
                 _csv_field(time_str),
-                _csv_field(",".join(tags_list)),
+                _csv_field(_csv_tags(tags_list)),
                 _csv_field(",".join(attachment_names)),
             ]) + "\n"
 

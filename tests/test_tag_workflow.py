@@ -371,6 +371,26 @@ def test_workspace_filters_are_exact_and_do_not_count_twice(ledger):
     assert count("untagged") == 1
 
 
+def test_comma_tag_keeps_its_identity_in_web_and_csv(ledger):
+    import csv
+    import io
+
+    phone = app_session(ledger)
+    assert push(ledger, phone, tag(name="周一,上海"), tx(ledger, ["t1"]))["accepted"] == 2
+    for prefix in ("workspace", f"ledgers/{ledger.ledger_id}"):
+        response = ledger.client.get(f"/api/v1/read/{prefix}/transactions", headers=ledger.headers)
+        assert response.status_code == 200
+        rows = response.json()
+        if prefix == "workspace":
+            rows = rows["items"]
+        assert rows[0]["tags_list"] == ["周一,上海"]
+        assert rows[0]["tag_ids"] == ["t1"]
+    result = ledger.client.get("/api/v1/read/workspace/transactions.csv", headers=ledger.headers)
+    assert result.status_code == 200
+    row = list(csv.reader(io.StringIO(result.text)))[1]
+    assert 'beecount-tags:v1:["周一,上海"]' in row
+
+
 def test_web_append_preserves_mobile_changes_and_stale_replace_conflicts(ledger):
     phone = app_session(ledger)
     assert (

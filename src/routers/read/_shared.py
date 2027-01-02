@@ -416,6 +416,36 @@ def _load_owner_identity(db: Session, *, ledger: Ledger) -> tuple[str, str | Non
     ), int(row[4] or 0)
 
 
+def _tag_dictionary(db: Session, owners) -> dict[tuple[str, str], str]:
+    return {
+        (owner, key): name
+        for owner, key, name in db.execute(
+            select(UserTagProjection.user_id, UserTagProjection.sync_id, UserTagProjection.name)
+            .where(UserTagProjection.user_id.in_(set(owners)))
+        )
+    }
+
+
+def _tag_labels(row, owner, names) -> list[str]:
+    # The historic text column cannot distinguish a comma in a tag name
+    # from a separator. Resolve stable IDs within the ledger's owner only.
+    if row.tag_sync_ids_json:
+        try:
+            keys = json.loads(row.tag_sync_ids_json)
+            if isinstance(keys, list) and keys:
+                return [names[owner, key] for key in keys]
+        except (ValueError, KeyError, TypeError):
+            pass
+    return _tags_list(row.tags_csv)
+
+
+def _csv_tags(names: list[str]) -> str:
+    prefix = "beecount-tags:v1:"
+    if any("," in name or name.startswith(prefix) for name in names):
+        return prefix + json.dumps(names, ensure_ascii=False, separators=(",", ":"))
+    return ",".join(names)
+
+
 def _tags_list(raw: str | None) -> list[str]:
     if not raw:
         return []
@@ -708,6 +738,9 @@ __all__ = [
     '_resolve_ledger_name',
     '_load_owner_identity',
     '_tags_list',
+    '_tag_dictionary',
+    '_tag_labels',
+    '_csv_tags',
     '_to_utc',
     '_projection_totals',
     'round_currency_amount',

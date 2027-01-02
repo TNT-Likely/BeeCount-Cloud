@@ -4,7 +4,7 @@ export function editTagFields(tx: Pick<ReadTransaction, 'tags' | 'tags_list' | '
   const names = tx.tags_list?.length ? tx.tags_list : (tx.tags || '').split(',')
   const tags = names.map(name => name.trim()).filter(Boolean)
   // 已关联的标签不因字典分页、同名或其他设备改名而在编辑备注时被重新绑定。
-  return { tags, originalTags: tx.tag_ids?.length ? [...tags] : undefined }
+  return { tags, originalTags: tx.tag_ids?.length || !tags.length ? [...tags] : undefined }
 }
 
 export function transactionTagFields(
