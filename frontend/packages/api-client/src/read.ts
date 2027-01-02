@@ -149,6 +149,8 @@ export async function fetchWorkspaceTransactions(
     accountName?: string
     txSyncId?: string
     tagSyncId?: string
+    tagIds?: string[]
+    tagMatch?: 'any' | 'all' | 'untagged'
     categorySyncId?: string
     /** 按一级父分类筛选时是否展开二级子分类（默认 true）。 */
     includeChildren?: boolean
@@ -175,6 +177,8 @@ export async function fetchWorkspaceTransactions(
   if (options?.accountName) query.set('account_name', options.accountName)
   if (options?.txSyncId) query.set('tx_sync_id', options.txSyncId)
   if (options?.tagSyncId) query.set('tag_sync_id', options.tagSyncId)
+  options?.tagIds?.forEach(id => query.append('tag_ids',id))
+  if(options?.tagMatch) query.set('tag_match',options.tagMatch)
   if (options?.categorySyncId) query.set('category_sync_id', options.categorySyncId)
   if (options?.includeChildren === false) query.set('include_children', 'false')
   if (options?.directOnly) query.set('direct_only', 'true')
@@ -365,6 +369,8 @@ export type DownloadCsvOptions = {
   includeChildren?: boolean
   directOnly?: boolean
   tagSyncId?: string
+  tagIds?: string[]
+  tagMatch?: 'any' | 'all' | 'untagged'
   amountMin?: number
   amountMax?: number
   /** 客户端本地时区偏移,Time 列按这个折算。默认 -getTimezoneOffset() */
@@ -410,6 +416,8 @@ export async function downloadWorkspaceTransactionsCsv(
     if (options.includeChildren === false) query.set('include_children', 'false')
     if (options.directOnly) query.set('direct_only', 'true')
     if (options.tagSyncId) query.set('tag_sync_id', options.tagSyncId)
+    options?.tagIds?.forEach(id => query.append('tag_ids',id))
+    if(options?.tagMatch) query.set('tag_match',options.tagMatch)
     if (typeof options.amountMin === 'number')
       query.set('amount_min', `${options.amountMin}`)
     if (typeof options.amountMax === 'number')

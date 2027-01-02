@@ -9,7 +9,7 @@ from __future__ import annotations
 from starlette.concurrency import run_in_threadpool
 
 from ...concurrency import lock_sync_writer
-from ...models import SyncOperationReceipt, TransactionMoveRetirement
+from ...models import RetiredTag, SyncOperationReceipt, TransactionMoveRetirement, UserTagProjection
 from ...recurring_handoff import check_mobile_push
 from ...schemas import SyncChangeOut, SyncPushItemResult
 from ...services.category_icon import ensure_material_category_icon
@@ -19,6 +19,14 @@ from ...sync_applier import (
     merge_with_existing,
     merge_with_existing_user,
     validate_category_upsert_payload,
+)
+from ...tag_integrity import (
+    TagConflict,
+    canonicalize,
+    fingerprint,
+    protect_delete,
+    rename_rule_labels,
+    retire,
 )
 from ._shared import (
     INDIVIDUAL_ENTITY_TYPES,
@@ -282,17 +290,39 @@ async def _push_for_device(
                 .limit(1)
             )
 
+        tag_edit = change.payload.get("tagEdit")
+        guarded = (
+            tag_edit is not None
+            or change.entity_type == "tag"
+            or change.entity_type == "transaction"
+            and bool({"tags", "tagIds"} & change.payload.keys())
+        )
+        payload_hash = fingerprint(change.model_dump(mode="json")) if guarded else None
         if previous is not None:
-            if (previous.entity_type != change.entity_type or previous.entity_sync_id != change.entity_sync_id
-                    or previous.ledger_id != (ledger.id if ledger else None) or previous.action != change.action):
+            if previous.payload_hash is not None and previous.payload_hash != payload_hash:
+                rejected += 1
+                receipt.reason = "operation_identity_mismatch"
+                continue
+            if (
+                previous.entity_type != change.entity_type
+                or previous.entity_sync_id != change.entity_sync_id
+                or previous.ledger_id != (ledger.id if ledger else None)
+                or previous.action != change.action
+            ):
                 rejected += 1
                 receipt.reason = "operation_identity_mismatch"
                 continue
             accepted += 1
             receipt.status = "accepted"
             receipt.change_id = previous.change_id
-            if (req.return_results and latest_entity_change is not None
-                    and (previous.change_id != latest_entity_change.change_id or change.changed_fields is not None)):
+            if (
+                req.return_results
+                and latest_entity_change is not None
+                and (
+                    previous.change_id != latest_entity_change.change_id
+                    or change.changed_fields is not None
+                )
+            ):
                 receipt.winner = _winner(db, latest_entity_change, ledger)
             continue
 
@@ -353,7 +383,15 @@ async def _push_for_device(
                 conflict_reason = "restore_deleted_transaction"
             elif change.restore_after_change_id is None:
                 conflict_reason = "entity_deleted"
-        if existing_tuple is not None and existing_tuple > incoming_tuple and conflict_reason is None:
+        delta_only = (change.entity_type == "transaction" and change.action == "upsert"
+                      and isinstance(tag_edit, dict) and change.changed_fields is not None
+                      and "tagIds" in change.changed_fields
+                      and set(change.changed_fields) <= {"tagIds","tags","tagEdit"})
+        if delta_only and existing_tuple is not None:
+            # Rebase on the materialized tag set even when the offline clock
+            # predates a newer note or an independent addition.
+            incoming_updated_at = max(incoming_updated_at,existing_tuple[0])
+        if not delta_only and existing_tuple is not None and existing_tuple > incoming_tuple and conflict_reason is None:
             conflict_reason = "lww_rejected_older_change"
         if conflict_reason is not None:
             assert latest_entity_change is not None and existing_tuple is not None
@@ -419,16 +457,94 @@ async def _push_for_device(
         # ============================================================
         # SyncChange row + apply 路径
         # ============================================================
-        if (change.changed_fields is not None and latest_entity_change is not None
-                and latest_entity_change.action != "delete" and change.action != "delete" and change.entity_type in ("transaction", "ledger")
-                and ledger is not None):
+        if (
+            change.changed_fields is not None
+            and latest_entity_change is not None
+            and latest_entity_change.action != "delete"
+            and change.action != "delete"
+            and change.entity_type in ("transaction", "ledger")
+            and ledger is not None
+        ):
             # New clients also send the full row for older servers. Persist a complete
             # event so existing incremental readers receive the same state as a full read.
-            patch = {key: change.payload[key] for key in change.changed_fields if key in change.payload}
+            patch = {
+                key: change.payload[key] for key in change.changed_fields if key in change.payload
+            }
             if change.entity_type == "transaction":
-                change.payload = merge_with_existing(db, "transaction", ledger.id, change.entity_sync_id, patch)
+                change.payload = merge_with_existing(
+                    db, "transaction", ledger.id, change.entity_sync_id, patch
+                )
             else:
                 change.payload = {**_winner(db, latest_entity_change, ledger).payload, **patch}
+
+        try:
+            if change.entity_type == "tag":
+                key = change.entity_sync_id
+                if change.action == "delete":
+                    protect_delete(db, current_user.id, key)
+                    change.payload = {}
+                else:
+                    if db.get(RetiredTag, (current_user.id, key)):
+                        raise TagConflict("tag_retired")
+                    raw = change.payload
+                    if change.changed_fields is not None:
+                        raw = {k: raw[k] for k in change.changed_fields if k in raw}
+                    merged_tag = merge_with_existing_user(db, "tag", current_user.id, key, raw)
+                    name = str(merged_tag.get("name") or "").strip()
+                    if not name or not key.strip():
+                        raise TagConflict("tag_invalid")
+                    if db.scalar(
+                        select(UserTagProjection.sync_id).where(
+                            UserTagProjection.user_id == current_user.id,
+                            UserTagProjection.sync_id != key,
+                            UserTagProjection.name == name,
+                        )
+                    ):
+                        raise TagConflict("tag_duplicate")
+                    order = merged_tag.get("sortOrder", 0)
+                    if type(order) is not int or not -(2**31) <= order < 2**31:
+                        raise TagConflict("tag_invalid")
+                    if latest_entity_change is not None:
+                        rename_rule_labels(db, current_user.id, key, name)
+                    change.payload = dict(
+                        syncId=key, name=name, color=merged_tag.get("color"), sortOrder=order
+                    )
+            elif (
+                change.entity_type == "transaction"
+                and change.action == "upsert"
+                and ledger is not None
+            ):
+                fields = (
+                    change.changed_fields
+                    if change.changed_fields is not None
+                    else change.payload.keys()
+                )
+                if {"tags", "tagIds"}.intersection(fields) or latest_entity_change is None:
+                    if {"tags", "tagIds"}.intersection(change.payload):
+                        canonicalize(
+                            db,
+                            ledger,
+                            change.entity_sync_id,
+                            change.payload,
+                            tag_edit,
+                            legacy=tag_edit is None,
+                        )
+                change.payload.pop("tagEdit", None)
+        except TagConflict as exc:
+            receipt.reason = str(exc)
+            rejected += 1
+            # A conflict with a winner is kept by new clients for explicit
+            # review. Rejected creates have no winner and stay in the journal.
+            if (
+                receipt.reason == "tag_conflict"
+                and latest_entity_change is not None
+                and req.return_results
+            ):
+                receipt.status = "conflict"
+                receipt.change_id = latest_entity_change.change_id
+                receipt.winner = _winner(db, latest_entity_change, ledger)
+                conflict_count += 1
+            continue
 
         if is_user_global:
             # issue #126: 分类 upsert 完整性校验与默认 Material 图标兜底。
@@ -501,6 +617,8 @@ async def _push_for_device(
                     change.payload,
                 )
                 raise
+            if change.entity_type=="tag" and change.action=="delete":
+                retire(db,current_user.id,change.entity_sync_id)
             touched_user_global = True
             # 共享账本 fan-out:只对 category/account/tag 三种 user-global 类型
             # 推 shared_resource_change(其他 user-global 类型如 device 等不外推)
@@ -587,7 +705,7 @@ async def _push_for_device(
 
         if change.operation_id:
             db.add(SyncOperationReceipt(
-                device_id=req.device_id, operation_id=change.operation_id,
+                device_id=req.device_id, operation_id=change.operation_id, payload_hash=payload_hash,
                 change_id=row_change.change_id, ledger_id=ledger.id if ledger else None,
                 entity_type=change.entity_type, entity_sync_id=change.entity_sync_id,
                 action=change.action,

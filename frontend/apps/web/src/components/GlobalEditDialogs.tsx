@@ -175,6 +175,7 @@ export function GlobalEditDialogs() {
         from_account_name: tx.from_account_name || '',
         to_account_name: tx.to_account_name || '',
         ...editTagFields(tx),
+        originalTagIds: tx.tag_ids ?? [],
         attachments: Array.isArray(tx.attachments) ? tx.attachments : [],
         exclude_from_stats: Boolean(tx.exclude_from_stats),
         exclude_from_budget: Boolean(tx.exclude_from_budget),
@@ -320,7 +321,7 @@ export function GlobalEditDialogs() {
         editTxForm.tx_type === 'transfer'
           ? editTxForm.to_account_name.trim()
           : null,
-      ...transactionTagFields(editTxForm.tags, editTxTags, editTxForm.originalTags),
+      ...transactionTagFields(editTxForm.tags, editTxTags, editTxForm.originalTags, editTxForm.originalTagIds),
       attachments,
       // §三 标记按 type 条件落库:转账两者都置 false;收入只允许 stats;支出两者都允许。
       exclude_from_stats:

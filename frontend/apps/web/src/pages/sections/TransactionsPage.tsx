@@ -25,7 +25,7 @@ import {
   isSharedEditorLedger,
 } from '../../lib/shared-ledger-mappers'
 
-import { CheckSquare, Download, SlidersHorizontal } from 'lucide-react'
+import { CheckSquare, ChevronDown, Download, SlidersHorizontal, X } from 'lucide-react'
 
 import {
   useToast,
@@ -147,6 +147,8 @@ type TxFilter = {
   directOnly: boolean
   /** 标签 syncId 精确过滤。空 = 不限。 */
   tagSyncId: string
+  tagIds?: string[]
+  tagMatch?: "any" | "all" | "untagged"
   /** 标签显示名(同上,UI 维度)。 */
   tagName: string
 }
@@ -206,6 +208,8 @@ function parseStoredTxFilter(raw: string | null): TxFilter | null {
       categorySyncId: typeof parsed.categorySyncId === 'string' ? parsed.categorySyncId : '',
       categoryName: typeof parsed.categoryName === 'string' ? parsed.categoryName : '',
       directOnly: Boolean(parsed.directOnly) && Boolean(parsed.categorySyncId),
+      tagIds:Array.isArray(parsed.tagIds)?parsed.tagIds.filter((id:unknown)=>typeof id==='string'):[],
+      tagMatch:parsed.tagMatch==='untagged'||parsed.tagMatch==='all'?parsed.tagMatch:'any',
       tagSyncId: typeof parsed.tagSyncId === 'string' ? parsed.tagSyncId : '',
       tagName: typeof parsed.tagName === 'string' ? parsed.tagName : '',
     }
@@ -425,7 +429,7 @@ export function TransactionsPage() {
     txFilterApplied.accountName,
     txFilterApplied.categorySyncId,
     txFilterApplied.directOnly,
-    txFilterApplied.tagSyncId,
+    txFilterApplied.tagSyncId,txFilterApplied.tagIds,txFilterApplied.tagMatch,
     txFilterApplied.amountMin,
     txFilterApplied.amountMax,
     txFilterApplied.dateFrom,
@@ -695,7 +699,7 @@ export function TransactionsPage() {
           accountName: txFilterApplied.accountName || undefined,
           categorySyncId: txFilterApplied.categorySyncId || undefined,
           directOnly: txFilterApplied.directOnly || undefined,
-          tagSyncId: txFilterApplied.tagSyncId || undefined,
+          tagSyncId: txFilterApplied.tagSyncId || undefined, tagIds:txFilterApplied.tagIds,tagMatch:txFilterApplied.tagMatch,
           amountMin: Number.isFinite(minNum) && txFilterApplied.amountMin ? minNum : undefined,
           amountMax: Number.isFinite(maxNum) && txFilterApplied.amountMax ? maxNum : undefined,
           dateFrom: dateFromIso,
@@ -1171,7 +1175,7 @@ export function TransactionsPage() {
     Number(Boolean(txFilterApplied.dateFrom)) +
     Number(Boolean(txFilterApplied.dateTo)) +
     Number(Boolean(txFilterApplied.categorySyncId)) +
-    Number(Boolean(txFilterApplied.tagSyncId))
+    Number(Boolean(txFilterApplied.tagSyncId || txFilterApplied.tagIds?.length || txFilterApplied.tagMatch==='untagged'))
 
   const onOpenTxFilter = () => {
     // draft 必须 mirror 全部 applied 字段(原版只搬 q/txType/accountName,
@@ -1371,7 +1375,7 @@ export function TransactionsPage() {
         from_account_id: isTransfer ? accountByName.get(fromAccountName.toLowerCase()) || null : null,
         to_account_name: isTransfer ? toAccountName || null : null,
         to_account_id: isTransfer ? accountByName.get(toAccountName.toLowerCase()) || null : null,
-        ...transactionTagFields(txForm.tags, txWriteTags, txForm.originalTags),
+        ...transactionTagFields(txForm.tags, txWriteTags, txForm.originalTags, txForm.originalTagIds),
         attachments,
         // §三 标记按 type 条件落库:转账两者都 false;收入只允许 stats;支出两者都允许。
         exclude_from_stats: isTransfer ? false : txForm.exclude_from_stats,
@@ -1765,7 +1769,7 @@ export function TransactionsPage() {
                             accountName: filter.accountName || undefined,
                             categorySyncId: filter.categorySyncId || undefined,
                             directOnly: filter.directOnly || undefined,
-                            tagSyncId: filter.tagSyncId || undefined,
+                            tagSyncId: filter.tagSyncId || undefined, tagIds:filter.tagIds,tagMatch:filter.tagMatch,
                             amountMin: filter.amountMin
                               ? Number(filter.amountMin)
                               : undefined,
@@ -1822,10 +1826,11 @@ export function TransactionsPage() {
                           ? ` · ${t('analytics.category.unspecified')}`
                           : '')}
                     </span>
-                    <button
+                    <Button
+                      variant="ghost"
                       type="button"
                       aria-label={t('common.remove')}
-                      className="ml-0.5 rounded-full px-1 hover:bg-primary/20"
+                      className="ml-0.5 h-5 w-5 rounded-full p-0 hover:bg-primary/20"
                       onClick={() => {
                         setTxFilterApplied((prev) => ({
                           ...prev,
@@ -1843,8 +1848,8 @@ export function TransactionsPage() {
                         clearCategoryUrlParams()
                       }}
                     >
-                      ×
-                    </button>
+                      <X size={14} aria-hidden />
+                    </Button>
                   </span>
                 </div>
               ) : null}
@@ -1937,6 +1942,7 @@ export function TransactionsPage() {
                       ? ''
                       : (tx.currency_code || '').toUpperCase(),
                     ...editTagFields(tx),
+                    originalTagIds: tx.tag_ids ?? [],
                     attachments: normalizeAttachmentRefs(tx.attachments),
                     exclude_from_stats: Boolean(tx.exclude_from_stats),
                     exclude_from_budget: Boolean(tx.exclude_from_budget)
@@ -2115,10 +2121,12 @@ export function TransactionsPage() {
             <div className="space-y-1">
               <Label>{t('shell.filter.category')}</Label>
               <div className="flex items-center gap-2">
-                <button
+                <Button
+                  variant="outline"
+                  aria-haspopup="dialog"
                   type="button"
                   onClick={() => setTxFilterCategoryPickerOpen(true)}
-                  className="flex h-10 flex-1 items-center gap-2 rounded-md border border-input bg-muted px-3 py-2 text-left text-sm shadow-sm transition-colors hover:bg-accent/40"
+                  className="min-w-0 flex-1 gap-2 bg-muted px-3 text-left font-normal shadow-sm"
                 >
                   <span className={`flex-1 truncate ${
                     txFilterDraft.categoryName ? '' : 'text-muted-foreground'
@@ -2129,8 +2137,8 @@ export function TransactionsPage() {
                         : txFilterDraft.categoryName
                       : t('shell.filter.all')}
                   </span>
-                  <span className="text-xs text-muted-foreground opacity-60">▾</span>
-                </button>
+                  <ChevronDown aria-hidden size={16} className="shrink-0 opacity-60" />
+                </Button>
                 {txFilterDraft.categorySyncId ? (
                   <Button
                     variant="ghost"
@@ -2151,27 +2159,49 @@ export function TransactionsPage() {
             </div>
             <div className="space-y-1">
               <Label>{t('shell.filter.tag')}</Label>
+              <Select
+                value={txFilterDraft.tagMatch ?? 'any'}
+                onValueChange={(mode: 'any' | 'all' | 'untagged') => {
+                  setTxFilterDraft(prev => ({
+                    ...prev,
+                    tagMatch: mode,
+                    ...(mode === 'untagged' ? { tagIds: [], tagSyncId: '', tagName: '' } : {}),
+                  }))
+                }}
+              >
+                <SelectTrigger aria-label={t('tags.filter')}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="any">{t('tags.any')}</SelectItem>
+                  <SelectItem value="all">{t('tags.every')}</SelectItem>
+                  <SelectItem value="untagged">{t('tags.untagged')}</SelectItem>
+                </SelectContent>
+              </Select>
               <div className="flex items-center gap-2">
-                <button
+                <Button
+                  variant="outline"
+                  aria-haspopup="dialog"
                   type="button"
+                  disabled={txFilterDraft.tagMatch === 'untagged'}
                   onClick={() => setTxFilterTagPickerOpen(true)}
-                  className="flex h-10 flex-1 items-center gap-2 rounded-md border border-input bg-muted px-3 py-2 text-left text-sm shadow-sm transition-colors hover:bg-accent/40"
+                  className="min-w-0 flex-1 gap-2 bg-muted px-3 text-left font-normal shadow-sm"
                 >
                   <span className={`flex-1 truncate ${
                     txFilterDraft.tagName ? '' : 'text-muted-foreground'
                   }`}>
                     {txFilterDraft.tagName || t('shell.filter.all')}
                   </span>
-                  <span className="text-xs text-muted-foreground opacity-60">▾</span>
-                </button>
-                {txFilterDraft.tagSyncId ? (
+                  <ChevronDown aria-hidden size={16} className="shrink-0 opacity-60" />
+                </Button>
+                {txFilterDraft.tagSyncId || txFilterDraft.tagIds?.length ? (
                   <Button
                     variant="ghost"
                     size="sm"
                     onClick={() =>
                       setTxFilterDraft((prev) => ({
                         ...prev,
-                        tagSyncId: '',
+                        tagSyncId: '',tagIds:[],
                         tagName: '',
                       }))
                     }
@@ -2218,29 +2248,14 @@ export function TransactionsPage() {
         open={txFilterTagPickerOpen}
         onClose={() => setTxFilterTagPickerOpen(false)}
         tags={txWriteTags}
-        // filter 只支持单 tag(server tag_sync_id 是单值参数);转成单选语义:
-        // selectedNames 只放当前选中的那一个。
-        selectedNames={txFilterDraft.tagName ? [txFilterDraft.tagName] : []}
-        onChange={(names) => {
-          // 用户在 multi-select picker 里勾任意一个,我们当作"切换到这个"。
-          // 取数组里最后一个非空的当作单选结果(用户最近的勾选意图)。
-          const last = names.length > 0 ? names[names.length - 1] : ''
-          if (!last) {
-            setTxFilterDraft((prev) => ({ ...prev, tagSyncId: '', tagName: '' }))
-            return
-          }
-          const tagRow = txWriteTags.find(
-            (row) => (row.name || '').trim().toLowerCase() === last.trim().toLowerCase(),
-          )
-          setTxFilterDraft((prev) => ({
-            ...prev,
-            tagSyncId: tagRow?.id || '',
-            tagName: tagRow?.name || last,
-          }))
+        selectedNames={txWriteTags.filter(row=>txFilterDraft.tagIds?.includes(row.id)||txFilterDraft.tagSyncId===row.id).map(row=>row.name)}
+        onChange={names=>{
+          const chosen=txWriteTags.filter(row=>names.includes(row.name))
+          setTxFilterDraft(prev=>({...prev,tagSyncId:'',tagIds:chosen.map(row=>row.id),tagName:chosen.map(row=>row.name).join(' · ')}))
         }}
         title={t('shell.filter.tag')}
         onClearAll={() =>
-          setTxFilterDraft((prev) => ({ ...prev, tagSyncId: '', tagName: '' }))
+          setTxFilterDraft((prev) => ({ ...prev, tagSyncId: '',tagIds:[], tagName: '' }))
         }
       />
 

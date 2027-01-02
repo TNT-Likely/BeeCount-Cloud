@@ -165,6 +165,7 @@ _USER_MERGE_SPECS: dict[str, _MergeSpec] = {
         ("parentSyncId", "parent_sync_id"),
     ]),
     "tag": _MergeSpec(UserTagProjection, [
+        ("sortOrder", "sort_order"),
         ("syncId", "sync_id"),
         ("name", "name"),
         ("color", "color"),

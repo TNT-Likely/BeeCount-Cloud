@@ -216,10 +216,19 @@ async def create_tx_batch(
             if n:
                 tag_name_to_sync_id.setdefault(n, str(t.get("syncId") or ""))
 
+        names_by_id = {key: name for name, key in tag_name_to_sync_id.items()}
+        if current_user.id != ledger.user_id:
+            auto_tag_names[:] = [n for n in auto_tag_names if n in tag_name_to_sync_id]
         needed_names: set[str] = {n for n in auto_tag_names if n}
         for _item in req.transactions:
+            if _item.tag_ids is not None:
+                if not set(_item.tag_ids) <= names_by_id.keys():
+                    raise HTTPException(409, "tag_unavailable")
+                _item.tags = [names_by_id[key] for key in dict.fromkeys(_item.tag_ids)]
             if _item.tags:
                 needed_names.update(t for t in _item.tags if t)
+        if current_user.id != ledger.user_id and not needed_names <= tag_name_to_sync_id.keys():
+            raise HTTPException(409, "tag_unavailable")
 
         for name in needed_names:
             if name in tag_name_to_sync_id and tag_name_to_sync_id[name]:

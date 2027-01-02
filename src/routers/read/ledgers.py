@@ -297,6 +297,7 @@ def list_transactions(
     ).offset(offset).limit(limit)
     rows = db.scalars(query).all()
 
+    tag_names = _tag_dictionary(db, [ledger.user_id])
     results: list[ReadTransactionOut] = []
     for row in rows:
         tag_ids: list[str] = []
@@ -333,7 +334,7 @@ def list_transactions(
                 from_account_id=row.from_account_sync_id,
                 to_account_id=row.to_account_sync_id,
                 tags=row.tags_csv or None,
-                tags_list=_tags_list(row.tags_csv),
+                tags_list=_tag_labels(row, ledger.user_id, tag_names),
                 tag_ids=tag_ids,
                 attachments=attachments,
                 exclude_from_stats=bool(row.exclude_from_stats),
@@ -703,14 +704,14 @@ def list_tags(
     rows = _dedupe_by_sync_id(
         db.scalars(
             select(UserTagProjection)
-            .where(UserTagProjection.user_id == current_user.id)
+            .where(UserTagProjection.user_id == ledger.user_id)
             .order_by(UserTagProjection.sync_id.asc())
         ).all()
     )
     rows.sort(key=lambda r: (r.name or "").lower())
     return [
         ReadTagOut(
-            id=row.sync_id,
+            id=row.sync_id, sort_order=row.sort_order, revision=row.source_change_id,
             name=row.name or "",
             color=row.color,
             last_change_id=source_change_id,

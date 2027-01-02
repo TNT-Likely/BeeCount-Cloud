@@ -1,3 +1,4 @@
+import { newOperationId } from '../../lib/operationId'
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { ChevronRight, Plus } from 'lucide-react'
 import { ApiError, changeRecurringRule, fetchRecurringRules, fetchSharedResources, type RecurringRuleList,
@@ -17,15 +18,6 @@ type Draft = { row?: RecurringRuleRow; clientId: string; rule: RuleConfig }
 
 function Field({ title, children }: { title: string; children: ReactNode }) {
   return <label className="grid min-w-0 gap-1.5 text-sm font-medium">{title}{children}</label>
-}
-
-function newId() {
-  // getRandomValues also works on a self-hosted HTTP LAN origin.
-  const bytes = crypto.getRandomValues(new Uint8Array(16))
-  bytes[6] = (bytes[6] & 15) | 64
-  bytes[8] = (bytes[8] & 63) | 128
-  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
-  return [hex.slice(0,8), hex.slice(8,12), hex.slice(12,16), hex.slice(16,20), hex.slice(20)].join('-')
 }
 
 function formatDue(value: string | null, zone: string) {
@@ -79,7 +71,7 @@ function LedgerRules({ ledger, ledgerName, currency }: { ledger: string; ledgerN
       setResources(await fetchSharedResources(token, ledger))
       const now = new Date()
       const today = [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), String(now.getDate()).padStart(2,'0')].join('-')
-      setDraft({ row, clientId: newId(), rule: row ? { ...row.data.rule, enabled: row.status !== 'paused' } : {
+      setDraft({ row, clientId: newOperationId(), rule: row ? { ...row.data.rule, enabled: row.status !== 'paused' } : {
         name: '', transaction: { tx_type: 'expense', amount: 0 }, frequency: 'monthly', interval: 1,
         starts_at: today, time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone || list!.time_zone, enabled: true,
       } })
@@ -232,14 +224,14 @@ function LedgerRules({ ledger, ledgerName, currency }: { ledger: string; ledgerN
           {tx.tx_type === 'transfer' ? <>{resource('from_account')}{resource('to_account')}</> : <>{resource('category')}{resource('account')}</>}
           <div className="col-span-2 grid gap-1.5">
             <span id="recurring-tags-label" className="text-sm font-medium">{t('tags.title')}</span>
-            <button type="button" aria-labelledby="recurring-tags-label recurring-tags-value"
-              aria-haspopup="dialog" className={selectClass + ' flex items-center justify-between gap-2 text-left'}
+            <Button type="button" variant="outline" aria-labelledby="recurring-tags-label recurring-tags-value"
+              aria-haspopup="dialog" className="min-w-0 justify-between gap-2 bg-muted px-3 text-left font-normal shadow-sm"
               onClick={() => setTagDraft(selectedTagNames)}>
               <span id="recurring-tags-value" className={selectedTagNames.length ? 'truncate' : 'text-muted-foreground'}>
                 {selectedTagNames.length ? selectedTagNames.join(', ') : t('common.none')}
               </span>
               <ChevronRight size={16} className="shrink-0 text-muted-foreground" aria-hidden />
-            </button>
+            </Button>
           </div>
           <Field title={t('recurring.frequency')}><select className={selectClass} value={config.frequency} onChange={e => edit({frequency:e.target.value as RuleConfig['frequency'],day_of_month:null,day_of_week:null,month_of_year:null})}>
             {['daily','weekly','monthly','yearly'].map(k => <option key={k} value={k}>{t(`recurring.${k}`)}</option>)}</select></Field>

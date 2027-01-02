@@ -615,6 +615,10 @@ class ReadCategoryOut(BaseModel):
 
 
 class ReadTagOut(BaseModel):
+    sort_order: int = 0
+    pinned: bool = False
+    rule_count: int = 0
+    revision: int = 0
     id: str
     name: str
     color: str | None
@@ -699,6 +703,7 @@ class WorkspaceCategoryOut(ReadCategoryOut):
 
 
 class WorkspaceTagOut(ReadTagOut):
+    last_used: datetime | None = None
     # 跨所有账本按该标签聚合的交易统计，列表接口一次性给。
     # 全部 None = list_workspace_tags 可选择不提供（legacy 调用）。
     tx_count: int | None = None
@@ -868,6 +873,7 @@ class WriteTransactionCreateRequest(WriteBaseRequest):
 
 
 class WriteTransactionUpdateRequest(WriteBaseRequest):
+    tag_edit: dict | None = None
     expected_revision: int | None = Field(default=None, ge=0)
     tx_type: Literal["expense", "income", "transfer"] | None = None
     amount: float | None = None
