@@ -1717,6 +1717,7 @@ const it = {
   "error.ADMIN_USER_DELETE_LAST_ADMIN_FORBIDDEN": "Impossibile eliminare l'ultimo amministratore attivo.",
   "error.RATE_LIMITED": "Troppe richieste. Riprova più tardi.",
   "error.LEDGER_ALREADY_EXISTS": "L'id del registro esiste già.",
+  "error.LAST_LEDGER": "Crea un altro registro prima di eliminare l'ultimo di tua proprietà.",
   "error.ENTITY_NOT_FOUND": "Correzione in corso di ID di dati vecchi. Aggiorna la pagina e riprova.",
   "error.WRITE_VALIDATION_FAILED": "Convalida dei dati non riuscita. Controlla i valori inseriti.",
   "error.USER_EMAIL_EXISTS": "Email già registrata.",

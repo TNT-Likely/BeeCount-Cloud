@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 
 import {
+  ApiError,
   createLedger,
   deleteLedger,
   updateLedgerMeta,
@@ -21,6 +22,10 @@ import { localizeError } from '../../i18n/errors'
 import { useLedgerWrite } from '../../app/useLedgerWrite'
 
 const defaultForm: LedgerForm = { ledger_name: '', currency: 'CNY', month_start_day: 1 }
+
+export function hasOtherOwnedLedger(ledgers: ReadLedger[], target: ReadLedger): boolean {
+  return ledgers.some((item) => item.role === 'owner' && item.ledger_id !== target.ledger_id)
+}
 
 /**
  * 账本列表页 ——
@@ -131,8 +136,18 @@ export function LedgersPage() {
     }
   }
 
+  const canDelete = (target: ReadLedger) => {
+    const other = hasOtherOwnedLedger(ledgers, target)
+    if (!other) toast.error(t('error.LAST_LEDGER'), t('notice.error'))
+    return other
+  }
+
   const onConfirmDelete = async (): Promise<void> => {
     if (!pendingDelete) return
+    if (!canDelete(pendingDelete)) {
+      setPendingDelete(null)
+      return
+    }
     setDeleting(true)
     try {
       await deleteLedger(token, pendingDelete.ledger_id)
@@ -143,6 +158,10 @@ export function LedgersPage() {
       setPendingDelete(null)
     } catch (err) {
       notifyError(err)
+      if (err instanceof ApiError && err.code === 'LAST_LEDGER') {
+        setPendingDelete(null)
+        await refreshLedgers()
+      }
     } finally {
       setDeleting(false)
     }
@@ -153,7 +172,9 @@ export function LedgersPage() {
       <LedgersSection
         onCreate={onOpenCreate}
         onEdit={onOpenEdit}
-        onDelete={(ledger) => setPendingDelete(ledger)}
+        onDelete={(ledger) => {
+          if (canDelete(ledger)) setPendingDelete(ledger)
+        }}
       />
       <LedgerEditDialog
         open={createOpen}

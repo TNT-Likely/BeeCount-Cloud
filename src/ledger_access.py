@@ -11,11 +11,11 @@ from collections.abc import Iterable
 from typing import TypeAlias
 
 from fastapi import HTTPException
-from sqlalchemy import Select, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
 from .metrics import metrics
-from .models import Ledger, LedgerMember
+from .models import Ledger, LedgerMember, SyncChange
 
 # 角色 enum-like 字符串(application 层校验,无 server enum)
 ROLE_OWNER = "owner"
@@ -143,6 +143,42 @@ def get_accessible_ledger_ids(
     if role_set:
         q = q.where(LedgerMember.role.in_(role_set))
     return q
+
+
+def _latest_snapshot_action():
+    """与读取端一致。新协议可能只有 ledger 事件，未必存在快照。"""
+    return (
+        select(SyncChange.action)
+        .where(SyncChange.ledger_id == Ledger.id, SyncChange.entity_type == "ledger_snapshot")
+        .order_by(SyncChange.change_id.desc())
+        .limit(1)
+        .correlate(Ledger)
+        .scalar_subquery()
+    )
+
+
+def deleted_ledger_ids() -> Select[tuple[str]]:
+    """Soft deletion leaves both the Ledger row and the owner membership in place."""
+    return select(Ledger.id).where(_latest_snapshot_action() == "delete")
+
+
+def require_another_owned_ledger(db: Session, *, user_id: str, ledger_id: str) -> None:
+    """Call under lock_sync_writer, before a new tombstone or any destructive work."""
+    # 其他人的账本、仅加入的共享账本和已软删的账本都不能替代自己的最后一本。
+    # 没有同步事件的空壳不会出现在 /sync/ledgers，不能用来通过校验。
+    other = db.scalar(
+        select(Ledger.id)
+        .where(
+            Ledger.id != ledger_id,
+            Ledger.id.in_(get_accessible_ledger_ids(db, user_id=user_id, roles={ROLE_OWNER})),
+            func.trim(Ledger.external_id).not_in(("", "__user_global__")),
+            func.coalesce(_latest_snapshot_action(), "") != "delete",
+            select(SyncChange.change_id).where(SyncChange.ledger_id == Ledger.id).exists(),
+        )
+        .limit(1)
+    )
+    if other is None:
+        raise HTTPException(status_code=409, detail="Cannot delete the last owned ledger")
 
 
 def get_member_role(

@@ -23,7 +23,6 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from ... import snapshot_builder
-from ...concurrency import lock_ledger_for_materialize
 from ...database import get_db
 from ...deps import get_current_user
 from sqlalchemy import select
@@ -37,6 +36,7 @@ from ._shared import (
     _emit_entity_diffs,
     _hash_request,
     _load_idempotent_response,
+    _lock_active_ledger,
     _payload_with_actor,
     _prepare_write,
 )
@@ -122,7 +122,7 @@ async def delete_tx_batch(
             unique_ids.append(tx_id)
             seen.add(tx_id)
 
-    await run_in_threadpool(lock_ledger_for_materialize, db, ledger.id)
+    await run_in_threadpool(_lock_active_ledger, db, ledger.id)
     snapshot = snapshot_builder.build(db, ledger)
     # 深拷贝快照用于 diff(跟 batch_create 同模式)
     prev_snapshot = {**snapshot}

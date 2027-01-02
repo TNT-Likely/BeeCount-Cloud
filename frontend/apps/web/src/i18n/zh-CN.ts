@@ -2120,6 +2120,7 @@ const zhCN = {
   'error.ADMIN_FORBIDDEN': '仅管理员可执行此操作。',
   'error.RATE_LIMITED': '请求过于频繁，请稍后再试。',
   'error.LEDGER_ALREADY_EXISTS': '账本 ID 已存在。',
+  'error.LAST_LEDGER': '无法删除最后一个自有账本，请先创建另一个账本。',
   'error.ENTITY_NOT_FOUND': '旧数据 ID 已自动修复中，请刷新后重试一次。',
   'error.WRITE_VALIDATION_FAILED': '写入校验失败，请检查输入。',
   'error.USER_EMAIL_EXISTS': '该邮箱已存在。',

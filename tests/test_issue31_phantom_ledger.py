@@ -140,6 +140,7 @@ def test_b2_write_to_soft_deleted_ledger_404_no_resurrection(monkeypatch) -> Non
     try:
         u = _register(client, "b2@example.com")
         token = u["access_token"]
+        _make_ledger(client, token, "Keep")
         led = _make_ledger(client, token, "Solo")
         _delete_ledger(client, token, led)
 
@@ -157,6 +158,30 @@ def test_b2_write_to_soft_deleted_ledger_404_no_resurrection(monkeypatch) -> Non
                 .where(ReadTxProjection.ledger_id == led_row.id)
             )
             assert cnt == 0
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_write_rechecks_deletion_between_authorization_and_lock(monkeypatch) -> None:
+    from src.routers.write import _shared
+
+    client, TS = _make_client_and_engine(monkeypatch)
+    try:
+        token = _register(client, "race@example.com")["access_token"]
+        _make_ledger(client, token, "Keep")
+        target = _make_ledger(client, token, "Remove")
+        lock = _shared.lock_ledger_for_materialize
+
+        def delete_before_lock(db, ledger_id):
+            # 权限检查已经通过，确定性模拟另一端先完成删除。
+            _delete_ledger(client, token, target)
+            lock(db, ledger_id)
+
+        monkeypatch.setattr(_shared, "lock_ledger_for_materialize", delete_before_lock)
+        result = _add_tx(client, token, target)
+        assert result.status_code == 404, result.text
+        with TS() as db:
+            assert db.scalar(select(func.count()).select_from(ReadTxProjection)) == 0
     finally:
         app.dependency_overrides.clear()
 

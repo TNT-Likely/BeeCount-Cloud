@@ -102,6 +102,31 @@ def test_invite_accept_flow():
     assert "shared1" in ledger_ids
 
 
+def test_joined_ledger_cannot_replace_last_owned_ledger():
+    client = _make_client()
+    owner = _auth(_register(client, "owner@e2e.test", "dev-owner")[0], "dev-owner")
+    editor = _auth(_register(client, "editor@e2e.test", "dev-editor")[0], "dev-editor")
+    for headers, ledger_id in [(owner, "family"), (editor, "personal")]:
+        created = client.post(
+            "/api/v1/write/ledgers",
+            json={"ledger_id": ledger_id, "ledger_name": ledger_id, "currency": "CNY"},
+            headers=headers,
+        )
+        assert created.status_code == 200, created.text
+    invite = client.post(
+        "/api/v1/ledgers/family/invites",
+        json={"role": "editor", "expires_in_hours": 24},
+        headers=owner,
+    )
+    accepted = client.post(f"/api/v1/invites/{invite.json()['code']}/accept", headers=editor)
+    assert accepted.status_code == 200, accepted.text
+    denied = client.delete("/api/v1/write/ledgers/personal", headers=editor)
+    assert denied.status_code == 409, denied.text
+    assert denied.json()["error"]["code"] == "LAST_LEDGER"
+    visible = client.get("/api/v1/sync/ledgers", headers=editor).json()
+    assert {item["ledger_id"] for item in visible} == {"family", "personal"}
+
+
 def test_shared_resources_endpoint():
     """shared-resources endpoint:Editor 调 → 返 Owner 的 user-global 资源列表。
 

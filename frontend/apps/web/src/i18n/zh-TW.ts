@@ -2036,6 +2036,7 @@ const zhTW = {
   'error.ADMIN_USER_DELETE_LAST_ADMIN_FORBIDDEN': '不能刪除最後一個啟用的管理員。',
   'error.RATE_LIMITED': '請求過於頻繁，請稍後再試。',
   'error.LEDGER_ALREADY_EXISTS': '帳本 ID 已存在。',
+  'error.LAST_LEDGER': '無法刪除最後一個自有帳本，請先建立另一個帳本。',
   'error.ENTITY_NOT_FOUND': '舊資料 ID 正在自動修復，請重新整理後再試一次。',
   'error.WRITE_VALIDATION_FAILED': '寫入驗證失敗，請檢查輸入。',
   'error.USER_EMAIL_EXISTS': '此信箱已存在。',

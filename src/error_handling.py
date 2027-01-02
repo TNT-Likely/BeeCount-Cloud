@@ -21,6 +21,7 @@ _DETAIL_ERROR_CODE_RULES: list[tuple[str, str]] = [
     ("cannot delete last enabled admin user", "ADMIN_USER_DELETE_LAST_ADMIN_FORBIDDEN"),
     ("ledger not found", "LEDGER_NOT_FOUND"),
     ("ledger already exists", "LEDGER_ALREADY_EXISTS"),
+    ("cannot delete the last owned ledger", "LAST_LEDGER"),
     ("ledger name is required", "WRITE_VALIDATION_FAILED"),
     ("viewer cannot push changes", "SYNC_VIEWER_WRITE_FORBIDDEN"),
     ("no write access to ledger", "SYNC_LEDGER_WRITE_FORBIDDEN"),

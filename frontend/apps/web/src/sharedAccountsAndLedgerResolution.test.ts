@@ -23,6 +23,7 @@ import {
   distinctCountedCurrencies,
   resolveOwnerWriteLedger,
 } from './pages/sections/AccountsPage'
+import { hasOtherOwnedLedger } from './pages/sections/LedgersPage'
 
 function makeSharedAccount(overrides: Partial<SharedAccountItem> = {}): SharedAccountItem {
   return {
@@ -188,6 +189,18 @@ describe('isSharedEditorLedger & filterTransactionAccounts', () => {
       'Owner Private Deposit',
       'Hidden Private',
     ])
+  })
+})
+
+describe('LedgersPage delete guard', () => {
+  it('requires a different owned ledger, including when the list changes during confirmation', () => {
+    const target = makeLedger({ ledger_id: 'personal', role: 'owner' })
+    const shared = makeLedger({ ledger_id: 'family', role: 'editor' })
+    const other = makeLedger({ ledger_id: 'work', role: 'owner' })
+    expect(hasOtherOwnedLedger([target, shared, other], target)).toBe(true)
+    expect(hasOtherOwnedLedger([target, shared], target)).toBe(false)
+    expect(hasOtherOwnedLedger([target], target)).toBe(false)
+    expect(hasOtherOwnedLedger([], target)).toBe(false)
   })
 })
 

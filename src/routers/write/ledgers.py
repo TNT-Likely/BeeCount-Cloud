@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from starlette.concurrency import run_in_threadpool
 
 from ...concurrency import lock_sync_writer
+from ...ledger_access import require_another_owned_ledger
 from ._shared import *  # noqa: F401,F403 — 集中从 _shared 取所有 symbol
 from ...models import AttachmentFile, SyncPushIdempotency
 from sqlalchemy.exc import IntegrityError
@@ -41,7 +42,7 @@ async def create_ledger(
         if replay:
             return replay
     external_id = (req.ledger_id or f"ledger_{uuid4().hex[:12]}").strip()
-    if not external_id:
+    if not external_id or external_id == "__user_global__":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ledger id is required")
     # Scope uniqueness to current user — different users can use the same
     # external_id (enforced by the (user_id, external_id) unique constraint).
@@ -313,17 +314,16 @@ async def delete_ledger(
     共享账本 Phase 1:owner only。Editor 想离开走 DELETE /members/{user_id}(MVP)
     或 transfer + leave(Phase 2)路径。
     """
-    row = get_accessible_ledger_by_external_id(
+    await run_in_threadpool(lock_sync_writer, db)
+    ledger, _ = _load_ledger_for_write(
         db,
         user_id=current_user.id,
         ledger_external_id=ledger_id,
         roles=_OWNER_ONLY_ROLES,
     )
-    if row is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ledger not found")
-    ledger, _ = row
 
     await run_in_threadpool(lock_ledger_for_materialize, db, ledger.id)
+    require_another_owned_ledger(db, user_id=current_user.id, ledger_id=ledger.id)
     now = _utcnow()
     # 共享账本 Phase 1:删账本前,先把所有非 owner member 的 user_id 记下来,
     # commit 后给他们发 member_change.removed,client 端走 _purgeLocalLedger
