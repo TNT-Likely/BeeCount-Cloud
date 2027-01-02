@@ -18,6 +18,7 @@ import {
   type TagForm,
 } from '@beecount/web-features'
 
+import { newOperationId } from '../../lib/operationId'
 import { dispatchOpenDetailTag } from '../../lib/txDialogEvents'
 import { useLedgerWrite } from '../../app/useLedgerWrite'
 import { useAuth } from '../../context/AuthContext'
@@ -125,8 +126,8 @@ export function TagsPage() {
         start(null)
         await refresh()
       } else {
+        setDraft({ ...command, preview: result.preview, operation_id: newOperationId() })
         setImpact(result)
-        setDraft({...command, preview:result.preview, operation_id:crypto.randomUUID()})
       }
     } catch (err) {
       setFailed(true)
@@ -146,7 +147,7 @@ export function TagsPage() {
         form={form}
         rows={rows}
         canManage={!!activeLedgerId && !busy}
-        onPin={row => void submit({action:'pin',ids:[row.id],pinned:!row.pinned,operation_id:crypto.randomUUID()})}
+        onPin={row => void submit({action:'pin',ids:[row.id],pinned:!row.pinned,operation_id:newOperationId()})}
         onMerge={row => start({action:'merge',ids:[row.id]})}
         onClean={items => start({action:'clean',ids:items.map(row=>row.id)})}
         onOrder={ids => start({action:'order',ids})}

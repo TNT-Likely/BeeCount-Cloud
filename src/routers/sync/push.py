@@ -20,7 +20,14 @@ from ...sync_applier import (
     merge_with_existing_user,
     validate_category_upsert_payload,
 )
-from ...tag_integrity import TagConflict, canonicalize, fingerprint, protect_delete, retire
+from ...tag_integrity import (
+    TagConflict,
+    canonicalize,
+    fingerprint,
+    protect_delete,
+    rename_rule_labels,
+    retire,
+)
 from ._shared import (
     INDIVIDUAL_ENTITY_TYPES,
     SCOPE_APP_WRITE,
@@ -497,6 +504,8 @@ async def _push_for_device(
                     order = merged_tag.get("sortOrder", 0)
                     if type(order) is not int or not -(2**31) <= order < 2**31:
                         raise TagConflict("tag_invalid")
+                    if latest_entity_change is not None:
+                        rename_rule_labels(db, current_user.id, key, name)
                     change.payload = dict(
                         syncId=key, name=name, color=merged_tag.get("color"), sortOrder=order
                     )

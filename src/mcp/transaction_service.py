@@ -307,6 +307,14 @@ async def create_many(
         if single:
             steps = [dict(method="POST", path=root, body=normalized[0])]
         else:
+            # The batch writer can create owner labels by name. A synthesized
+            # partial list of IDs would override names that are still missing.
+            for body, raw in zip(normalized, transactions, strict=True):
+                if (
+                    raw.get("tag_ids") is None
+                    and len(set(body.get("tags") or [])) > len(body.get("tag_ids") or [])
+                ):
+                    body.pop("tag_ids", None)
             items = [
                 {k: v for k, v in body.items() if k != "base_change_id"} for body in normalized
             ]

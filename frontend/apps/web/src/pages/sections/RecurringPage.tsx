@@ -1,3 +1,4 @@
+import { newOperationId } from '../../lib/operationId'
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { ChevronRight, Plus } from 'lucide-react'
 import { ApiError, changeRecurringRule, fetchRecurringRules, fetchSharedResources, type RecurringRuleList,
@@ -17,15 +18,6 @@ type Draft = { row?: RecurringRuleRow; clientId: string; rule: RuleConfig }
 
 function Field({ title, children }: { title: string; children: ReactNode }) {
   return <label className="grid min-w-0 gap-1.5 text-sm font-medium">{title}{children}</label>
-}
-
-function newId() {
-  // getRandomValues also works on a self-hosted HTTP LAN origin.
-  const bytes = crypto.getRandomValues(new Uint8Array(16))
-  bytes[6] = (bytes[6] & 15) | 64
-  bytes[8] = (bytes[8] & 63) | 128
-  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
-  return [hex.slice(0,8), hex.slice(8,12), hex.slice(12,16), hex.slice(16,20), hex.slice(20)].join('-')
 }
 
 function formatDue(value: string | null, zone: string) {
@@ -79,7 +71,7 @@ function LedgerRules({ ledger, ledgerName, currency }: { ledger: string; ledgerN
       setResources(await fetchSharedResources(token, ledger))
       const now = new Date()
       const today = [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), String(now.getDate()).padStart(2,'0')].join('-')
-      setDraft({ row, clientId: newId(), rule: row ? { ...row.data.rule, enabled: row.status !== 'paused' } : {
+      setDraft({ row, clientId: newOperationId(), rule: row ? { ...row.data.rule, enabled: row.status !== 'paused' } : {
         name: '', transaction: { tx_type: 'expense', amount: 0 }, frequency: 'monthly', interval: 1,
         starts_at: today, time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone || list!.time_zone, enabled: true,
       } })

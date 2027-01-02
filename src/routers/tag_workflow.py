@@ -20,7 +20,15 @@ from ..ledger_access import require_accessible_ledger_by_external_id
 from ..models import Ledger, SyncChange, TagPin, TagReceipt, User, UserTagProjection
 from ..security import SCOPE_APP_WRITE, SCOPE_WEB_READ, SCOPE_WEB_WRITE
 from ..sync_applier import apply_change_to_projection, apply_user_change_to_projection
-from ..tag_integrity import TagConflict, dictionary, fingerprint, references, retire, rule_refs
+from ..tag_integrity import (
+    TagConflict,
+    dictionary,
+    fingerprint,
+    references,
+    retire,
+    revise_rule,
+    rule_refs,
+)
 from ..websocket_manager import broadcast_to_ledger
 from .write._shared import _broadcast_shared_resource_events, _projection_row_to_tx_dict
 
@@ -158,12 +166,16 @@ def _execute(db, user, cmd):
                 )
             )
         }
-        ledgers = {book.id: book for book in db.scalars(select(Ledger).where(Ledger.user_id == owner))}
+        ledgers = {
+            book.id: book for book in db.scalars(select(Ledger).where(Ledger.user_id == owner))
+        }
         txs, rules = ([], []) if cmd.action == "order" else references(db, owner, keys, names)
         if any(r.status == "executing" or r.user_id != user.id for r, _ in rules):
             raise HTTPException(409, "tag_rule_busy_or_not_editable")
         if cmd.action == "clean" and (txs or rules):
             raise HTTPException(409, "tag_linked")
+        replacements = dict.fromkeys(keys, cmd.target)
+        rule_updates = [(rule, revise_rule(rule, names, replacements)) for rule, _ in rules]
         token = fingerprint(
             [
                 owner,
@@ -225,14 +237,8 @@ def _execute(db, user, cmd):
                     updatedByUserId=user.id,
                 )
                 emit("transaction", tx.sync_id, data, ledgers[tx.ledger_id])
-            for rule, ids in rules:
-                data = rule.data_json
-                source = data["rule"]["transaction"]
-                updated = remap(ids)
-                if not set(updated) <= names.keys():
-                    raise HTTPException(409, "tag_unavailable")
-                revised = {**source, "tag_ids": updated, "tags": [names[i] for i in updated]}
-                rule.data_json = {**data, "rule": {**data["rule"], "transaction": revised}}
+            for rule, revised in rule_updates:
+                rule.data_json = revised
                 rule.revision += 1
                 rule.updated_at = now
                 touched[rule.ledger_id] = ledgers[rule.ledger_id].external_id

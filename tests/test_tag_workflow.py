@@ -408,3 +408,52 @@ def test_web_append_preserves_mobile_changes_and_stale_replace_conflicts(ledger)
     body.update(tags=[], tag_ids=[], tag_edit=dict(op="clear", base=["t1"]))
     assert ledger.client.patch(path, headers=ledger.headers, json=body).status_code == 409
     assert full(ledger, phone)["items"][0]["tagIds"] == ["t1", "t2", "t3"]
+
+
+def test_name_only_rule_keeps_unregistered_labels_through_merge_and_execution(ledger):
+    phone = app_session(ledger)
+    assert push(ledger, phone, tag(), tag("t2"))["accepted"] == 2
+    draft = sample()
+    draft["data"]["transaction"]["tags"] = [" T1 ", "临时", "t2"]
+    submit(ledger, draft, phone)
+    intent = dict(action="merge", ids=["t1"], target="t2")
+    preview = command(ledger, phone, **intent).json()
+    assert (preview["rules"], preview["duplicates"]) == (1, 1)
+    result = command(ledger, phone, **intent, preview=preview["preview"], operation_id=str(uuid4()))
+    assert result.status_code == 200
+    rule = ledger.client.get(route(ledger), headers=phone).json()["items"][0]
+    tx_data = rule["data"]["rule"]["transaction"]
+    assert tx_data["tags"] == ["t2", "临时"]
+    assert tx_data.get("tag_ids") is None
+
+    output = run(rules.execute_due_rules(now=datetime(2030, 1, 6, tzinfo=timezone.utc)))
+    posted = output[0]["operation"]["sync_ids"]
+    assert len(posted) == 1
+    snapshot = full(ledger, phone)
+    by_id = {item["syncId"]: item["name"] for item in snapshot["tags"]}
+    assert [by_id[key] for key in snapshot["items"][0]["tagIds"]] == ["t2", "临时"]
+
+
+def test_name_only_rule_survives_mobile_and_web_rename_and_targeted_delete(ledger):
+    phone = app_session(ledger)
+    assert push(ledger, phone, tag())["accepted"] == 1
+    draft = sample()
+    draft["data"]["transaction"]["tags"] = ["周一,上海", "t1"]
+    before = submit(ledger, draft, phone)
+    assert push(ledger, phone, tag(name="出差"))["accepted"] == 1
+    path = f"/api/v1/write/ledgers/{ledger.ledger_id}/tags/t1"
+    result = ledger.client.patch(
+        path, headers=ledger.headers, json={"base_change_id": 0, "name": "差旅"}
+    )
+    assert result.status_code == 200
+    rule = ledger.client.get(route(ledger), headers=phone).json()["items"][0]
+    assert rule["revision"] == before["revision"] + 2
+    assert rule["data"]["rule"]["transaction"]["tags"] == ["周一,上海", "差旅"]
+    assert command(ledger, phone, action="clean", ids=["t1"]).status_code == 409
+    intent = dict(action="delete", ids=["t1"])
+    preview = command(ledger, phone, **intent).json()
+    assert preview["rules"] == 1
+    result = command(ledger, phone, **intent, preview=preview["preview"], operation_id=str(uuid4()))
+    assert result.status_code == 200
+    rule = ledger.client.get(route(ledger), headers=phone).json()["items"][0]
+    assert rule["data"]["rule"]["transaction"]["tags"] == ["周一,上海"]

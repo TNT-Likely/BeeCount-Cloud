@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import defaultdict
+from datetime import datetime, timezone
 
 from sqlalchemy import delete, select
 
@@ -128,6 +129,22 @@ def canonicalize(db, ledger, key, payload, edit, *, legacy=False):
     payload.pop("tagEdit", None)
 
 
+def _name_index(names):
+    lookup = defaultdict(list)
+    for key, name in names.items():
+        if name:
+            lookup[name.strip().casefold()].append(key)
+    return lookup
+
+
+def _rule_labels(tx, lookup):
+    """Keep each name next to its candidates, including free-form labels."""
+    labels = tx.get("tags") or []
+    if not isinstance(labels, list) or not all(isinstance(s, str) for s in labels):
+        raise TagConflict("tag_invalid")
+    return [(label, lookup.get(label.strip().casefold(), ())) for label in labels]
+
+
 def rule_refs(db, owner, names, *, lock=False):
     stmt = (
         select(MCPStateRecord)
@@ -141,19 +158,67 @@ def rule_refs(db, owner, names, *, lock=False):
     )
     if lock:
         stmt = stmt.with_for_update()
+    lookup = _name_index(names)
     for rule in db.scalars(stmt):
         tx = rule.data_json.get("rule", {}).get("transaction", {})
         ids = tx.get("tag_ids")
         if ids is None:
-            try:
-                ids = legacy_ids(tx.get("tags"), names)
-            except TagConflict:
-                # Name-only rules may also contain free-form tags that have
-                # never been added to the owner's dictionary. Protect matches.
-                raw = tx.get("tags") or []
-                ids = [k for k, v in names.items() if v and v in raw]
+            ids = list(dict.fromkeys(k for _, keys in _rule_labels(tx, lookup) for k in keys))
         if ids:
             yield rule, ids
+
+
+def revise_rule(rule, names, replacements, *, rename=None):
+    """Rewrite only selected references. The scheduler prioritizes IDs, so
+    a partial ID list would silently drop the remaining free-form labels.
+    """
+    data = rule.data_json
+    tx = data["rule"]["transaction"]
+    if tx.get("tag_ids") is None:
+        labels = []
+        for label, keys in _rule_labels(tx, _name_index(names)):
+            if len(keys) > 1 and replacements.keys() & set(keys):
+                raise TagConflict("ambiguous_tag_name")
+            if len(keys) == 1 and keys[0] in replacements:
+                key = replacements[keys[0]]
+                if key is None:
+                    continue
+                label = rename or names[key]
+            labels.append(label)
+        labels = list(dict.fromkeys(labels))
+        revised = {**tx, "tags": labels}
+    else:
+        ids = dict.fromkeys(replacements.get(key, key) for key in tx["tag_ids"])
+        ids.pop(None, None)
+        if not ids.keys() <= names.keys():
+            raise TagConflict("tag_unavailable")
+        revised = {**tx, "tag_ids": list(ids), "tags": [names[key] for key in ids]}
+    return {**data, "rule": {**data["rule"], "transaction": revised}}
+
+
+def rename_rule_labels(db, owner, key, name):
+    old = db.scalar(
+        select(UserTagProjection.name).where(
+            UserTagProjection.user_id == owner, UserTagProjection.sync_id == key
+        )
+    )
+    if not old or old == name:
+        return
+    names = dictionary(db, owner)
+    updates = []
+    for rule, ids in rule_refs(db, owner, names, lock=True):
+        if key not in ids or rule.data_json["rule"]["transaction"].get("tag_ids") is not None:
+            continue
+        if rule.status == "executing" or rule.user_id != owner:
+            raise TagConflict("tag_rule_busy_or_not_editable")
+        # Stage all changes before mutating the session. A rejected sync item
+        # must leave no partial writes when other items commit in the batch.
+        revised = revise_rule(rule, names, {key: key}, rename=name)
+        updates.append((rule, revised))
+    for rule, revised in updates:
+        rule.data_json = revised
+        rule.revision += 1
+        rule.updated_at = datetime.now(timezone.utc)
 
 
 def references(db, owner, ids, names):

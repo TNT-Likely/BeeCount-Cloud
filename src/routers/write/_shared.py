@@ -984,6 +984,16 @@ async def _commit_write(
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+        if audit_action == "web_tag_update" and entity_id:
+            from ...tag_integrity import TagConflict, rename_rule_labels
+
+            try:
+                for key, _, name, _ in _collect_renames(
+                    prev_snapshot.get("tags") or [], next_snapshot.get("tags") or []
+                ):
+                    rename_rule_labels(db, ledger.user_id, key, name)
+            except TagConflict as exc:
+                raise HTTPException(409, str(exc)) from exc
         if audit_action == "web_tag_delete" and entity_id:
             from ...tag_integrity import TagConflict, protect_delete, retire
 
