@@ -195,6 +195,16 @@ def prepare(
     if not req.complete:
         fail("INCOMPLETE")
     card = account(db, user.id, req.account)
+    # BeeCount CSV stores the account name. Never infer a card from an ambiguous name.
+    duplicate = db.scalar(
+        select(UserAccountProjection.sync_id)
+        .where(
+            UserAccountProjection.user_id == user.id,
+            UserAccountProjection.name == card.name,
+            UserAccountProjection.sync_id != card.sync_id,
+        )
+        .limit(1)
+    )
     opening, closing = cents(req.opening), cents(req.closing)
     primary = parse(
         bank.file.read(MAX_FILE + 1),
@@ -204,6 +214,7 @@ def prepare(
         zone=req.zone,
         posted_only=req.posted_only,
         suffix=card.card_last_four,
+        account_name=card.name if duplicate is None else None,
     )
     wallet = (
         parse(

@@ -8,15 +8,24 @@ export function money(fen: number, signed = false) {
     (Math.abs(fen) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
   )
 }
+let dateFormatter: Intl.DateTimeFormat | undefined
+let lastZone = ''
 export function dateLabel(iso: string, zone: string) {
-  return new Intl.DateTimeFormat('sv-SE', {
-    timeZone: zone,
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).format(new Date(iso))
+  if (!dateFormatter || zone !== lastZone) {
+    dateFormatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: zone,
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    })
+    lastZone = zone
+  }
+  const parts = Object.fromEntries(
+    dateFormatter.formatToParts(new Date(iso)).map((p) => [p.type, p.value]),
+  )
+  return parts.month + '-' + parts.day + ' ' + parts.hour + ':' + parts.minute
 }
 export function lastMonth() {
   const now = new Date()

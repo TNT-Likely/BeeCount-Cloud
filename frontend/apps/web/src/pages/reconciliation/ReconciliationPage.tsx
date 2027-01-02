@@ -29,6 +29,10 @@ function Decisions({ row }: { row: ReconSession }) {
     <div className="divide-y divide-border">
       {[...row.bank.rows, ...row.aux.rows].map((line) => {
         const choice = row.choices[line.source]
+        const match = choice.action === 'link' && choice.leg ? row.transactions?.[choice.leg] : undefined
+        const book = match && row.snapshot.books.find((b) => b.id === match.ledger)
+        const receipt =
+          choice.action === 'aux' ? row.bank.rows.find((b) => b.source === choice.leg) : undefined
         return (
           <div className="rc-line py-3" key={line.source}>
             <span>
@@ -37,6 +41,21 @@ function Decisions({ row }: { row: ReconSession }) {
                 {dateLabel(line.at, row.zone)} · {t('recon.action.' + choice.action)}{' '}
                 {choice.category_name} {choice.reason ? t('recon.reason.' + choice.reason) : ''}
               </small>
+              {match && (
+                <small className="block">
+                  {[book?.name, match.category, match.label].filter(Boolean).join(' · ')}
+                </small>
+              )}
+              {choice.action === 'create' && choice.note && choice.note !== line.label && (
+                <small className="block">
+                  {t('recon.note')} · {choice.note}
+                </small>
+              )}
+              {receipt && (
+                <small className="block">
+                  {t('recon.bank')} #{receipt.line} · {receipt.label}
+                </small>
+              )}
             </span>
             <strong className={line.amount < 0 ? 'text-expense' : 'text-income'}>
               {money(line.amount, true)}
@@ -280,7 +299,7 @@ function Workspace() {
             </h1>
             <small>
               {cardName?.name} {cardName?.suffix ? ' · ' + cardName.suffix : ''}{' '}
-              {active ? ' / ' + active.month : ''}
+              {active && <span className="whitespace-nowrap"> / {active.month}</span>}
             </small>
           </div>
         </div>

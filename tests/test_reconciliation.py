@@ -505,3 +505,45 @@ def test_earlier_source_cannot_be_occupied_twice_across_periods(rec):
     confirm(rec, get(rec, row), "undo")
     with rec.sessions() as db:
         assert db.query(ReadTxProjection).count() == 1
+
+
+def test_csv_handoff_maps_time_direction_and_only_an_unambiguous_account(rec):
+    csv = "类型,分类,金额,币种,账户,备注,时间\n支出,交通,80.00,CNY,Card,Bus,2026-12-30 09:10:00\n"
+    settings = dict(
+        account=rec.card,
+        month="2026-12",
+        opening="8641.10",
+        closing="8561.10",
+        complete=True,
+        posted_only=True,
+    )
+    data = {"settings": json.dumps(settings)}
+    files = {"bank": ("ledger.csv", csv)}
+    draft = call(rec, "POST", "/sessions", data=data, files=files)
+    assert draft["bank"]["rows"][0]["amount"] == -8000
+    assert "COVERAGE" not in draft["blockers"]
+    bad = csv.replace("Card", "Other")
+    assert (
+        call(rec, "POST", "/sessions", data=data, files={"bank": ("ledger.csv", bad)}, status=422)[
+            "error_code"
+        ]
+        == "ACCOUNT"
+    )
+    from src.models import UserAccountProjection
+
+    with rec.sessions() as db:
+        db.add(
+            UserAccountProjection(
+                user_id=rec.user.id,
+                sync_id="another",
+                name="Card",
+                account_type="bank_card",
+                currency="CNY",
+                card_last_four="0826",
+            )
+        )
+        db.commit()
+    assert (
+        call(rec, "POST", "/sessions", data=data, files=files, status=422)["error_code"]
+        == "ACCOUNT"
+    )

@@ -25,6 +25,7 @@ const zhCN = {
   "recon.wallet": "支付平台",
   "recon.fields": "检查 {count} 行的字段",
   "recon.check": "展开检查",
+  "recon.selectCsv": "选择 CSV 文件",
   "recon.removeFile": "移除辅助凭证",
   "recon.csvHelp": "请用含表头的人民币 CSV，每份最多 2,000 行、5 MiB。收入为正，支出为负。日期用年、月、日顺序，辅助凭证不计金额。",
   "recon.target": "补记至",

@@ -25,6 +25,7 @@ const zhTW = {
   "recon.wallet": "支付平台",
   "recon.fields": "檢查 {count} 行的欄位",
   "recon.check": "展開檢查",
+  "recon.selectCsv": "選擇 CSV 檔案",
   "recon.removeFile": "移除輔助憑證",
   "recon.csvHelp": "請用含標題列的人民幣 CSV，每份最多 2,000 列、5 MiB。收入為正，支出為負。日期依年、月、日排序，輔助憑證不計金額。",
   "recon.target": "補記至",

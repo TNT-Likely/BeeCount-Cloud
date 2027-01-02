@@ -28,12 +28,13 @@ FIELDS = {
         "交易日期",
         "记账日期",
         "交易日期时间",
+        "时间",
         "date",
     ),
     "amount": ("amount", "收支金额", "交易金额", "发生额", "金额", "金额(元)", "金额（元）"),
     "income": ("income", "收入金额", "收入", "贷方发生额"),
     "expense": ("expense", "支出金额", "支出", "借方发生额"),
-    "direction": ("direction", "收支", "收/支", "收支类型", "借贷标志"),
+    "direction": ("direction", "收支", "收/支", "收支类型", "借贷标志", "类型"),
     "merchant": ("merchant", "交易摘要", "摘要", "商户名称", "交易对方", "商品", "备注", "note"),
     "status": ("status", "交易状态", "记账状态", "状态", "当前状态"),
     "currency": ("currency", "币种", "货币", "currency_code"),
@@ -229,6 +230,7 @@ def parse(
     posted_only: bool,
     suffix: str | None,
     auxiliary: bool = False,
+    account_name: str | None = None,
 ) -> dict:
     headers, rows = table(content)
     names = fields or mapping(headers)
@@ -271,10 +273,11 @@ def parse(
             fail("CURRENCY", line=line)
         if "account" in columns:
             accounts.add(r["account"])
+            named = names["account"] == "账户" and r["account"] == account_name
             if (
                 not r["account"]
                 or len(accounts) > 1
-                or (suffix and not r["account"].replace(" ", "").endswith(suffix))
+                or (not named and suffix and not r["account"].replace(" ", "").endswith(suffix))
             ):
                 fail("ACCOUNT", line=line)
         when = local_time(r["date"], tz, line)

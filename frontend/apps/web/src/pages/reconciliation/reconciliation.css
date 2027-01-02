@@ -26,12 +26,12 @@
 .rc-work label {
   @apply block min-w-0 space-y-1.5 text-sm font-medium;
 }
-.rc-work input:not([type='checkbox']),
+.rc-work input:not([type='checkbox']):not([type='file']),
 .rc-work select {
   @apply mt-1.5 flex h-10 w-full min-w-0 rounded-lg border border-input bg-background px-3 text-sm font-normal;
 }
-.rc-work input[type='file'] {
-  @apply h-auto cursor-pointer px-2 py-2 text-xs;
+.rc-work label.rc-upload {
+  @apply flex space-y-0;
 }
 .rc-work input[type='checkbox'] {
   @apply mt-0.5 h-4 w-4 shrink-0 accent-primary;
@@ -127,7 +127,7 @@
   .rc-work button {
     @apply min-h-11 text-xs;
   }
-  .rc-work input:not([type='checkbox']),
+  .rc-work input:not([type='checkbox']):not([type='file']),
   .rc-work select {
     @apply h-11;
   }

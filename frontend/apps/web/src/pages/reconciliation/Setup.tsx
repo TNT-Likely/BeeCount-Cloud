@@ -276,15 +276,22 @@ export function Setup({
                       <option value="alipay">{t('recon.alipay')}</option>
                     </select>
                   )}
-                  <input
-                    type="file"
-                    accept=".csv,text/csv"
-                    aria-label={t(extra ? 'recon.aux' : 'recon.bank')}
-                    onChange={(e) => upload(e.target.files?.[0], extra)}
-                  />
+                  <label className="rc-upload mt-2 min-h-11 cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-border px-3 py-2 hover:bg-muted focus-within:ring-2 focus-within:ring-primary">
+                    <input
+                      type="file"
+                      className="sr-only"
+                      accept=".csv,text/csv"
+                      aria-label={t(extra ? 'recon.aux' : 'recon.bank')}
+                      onChange={(e) => {
+                        upload(e.target.files?.[0], extra)
+                        e.target.value = ''
+                      }}
+                    />
+                    <FileSpreadsheet />
+                    <span className="break-all">{value ? value.file.name : t('recon.selectCsv')}</span>
+                  </label>
                   {value && (
                     <>
-                      <p className="mt-2 break-all text-xs text-muted-foreground">{value.file.name}</p>
                       <Columns
                         entry={value}
                         change={(v) => {

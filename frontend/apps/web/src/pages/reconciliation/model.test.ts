@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ReconSession } from '@beecount/api-client'
-import { candidates, money, workItems } from './model'
+import { dateLabel, candidates, money, workItems } from './model'
 const base = { amount: -2500, at: '2026-12-01T08:00:00Z', label: 'Cafe' }
 function sample() {
   return {
@@ -35,6 +35,11 @@ describe('reconciliation', () => {
     const row = sample()
     expect(candidates(workItems(row)[0], row)).toHaveLength(2)
     expect(candidates(workItems(row)[2], row)).toEqual([row.bank.rows[0]])
+  })
+  it('shows month before day and honors the frozen time zone across midnight', () => {
+    const time = '2026-12-31T16:01:00Z'
+    expect(dateLabel(time, 'Asia/Shanghai')).toBe('01-01 00:01')
+    expect(dateLabel(time, 'UTC')).toBe('12-31 16:01')
   })
   it('keeps cents and the signed difference', () => {
     expect(money(-8000, true)).toBe('−¥80.00')

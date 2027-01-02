@@ -25,6 +25,7 @@ const en = {
   "recon.wallet": "Payment service",
   "recon.fields": "Check fields for {count} rows",
   "recon.check": "Inspect",
+  "recon.selectCsv": "Choose a CSV file",
   "recon.removeFile": "Remove receipts",
   "recon.csvHelp": "CNY CSV with headers, up to 2,000 rows and 5 MiB per file. Use year-month-day and negative expenses. Receipts never affect balances.",
   "recon.target": "Add entries to",
